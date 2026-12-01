@@ -691,6 +691,42 @@ void TFieldView::shareWaypoint(uint32_t to, uint8_t ch, bool pkc, const std::str
                   meshtastic_PortNum_WAYPOINT_APP, pkc, buf, n);
 }
 
+// Meshtastic reboots 7 s after receiving any position config, though it reads the GPS and
+// broadcast intervals live: starting or stopping a track, or changing mode, rebooted the T-Deck
+// (twice for a track: the interval is restored at the next boot). These writes go inside an
+// edit transaction that is not committed: no reboot and the change is live at once. The
+// firmware saves an edit transaction idle for 60 s, without rebooting, when the next admin
+// message arrives; saveQuietEdit() sends one.
+void TFieldView::sendQuietly(meshtastic_Config_PositionConfig &&c)
+{
+    if (!quietEditMs)
+        controller->sendAdminMessage(meshtastic_AdminMessage{.which_payload_variant = meshtastic_AdminMessage_begin_edit_settings_tag,
+                                                             .begin_edit_settings = true},
+                                     ownNode);
+    controller->sendConfig(std::move(c), ownNode);
+    quietEditMs = lv_tick_get() | 1;
+}
+
+// A change that needs the reboot (LoRa, GPS on or off): close the open edit first, so that the
+// firmware saves it and reboots once, as for the change itself.
+void TFieldView::commitQuietEdit(void)
+{
+    if (!quietEditMs)
+        return;
+    controller->sendAdminMessage(meshtastic_AdminMessage{.which_payload_variant = meshtastic_AdminMessage_commit_edit_settings_tag,
+                                                         .commit_edit_settings = true},
+                                 ownNode);
+    quietEditMs = 0;
+}
+
+void TFieldView::saveQuietEdit(void)
+{
+    if (quietEditMs && lv_tick_get() - quietEditMs > 65000) {
+        quietEditMs = 0;
+        controller->requestConfig(meshtastic_AdminMessage_ConfigType_POSITION_CONFIG, ownNode); // saves, no reboot
+    }
+}
+
 void TFieldView::setRecording(bool on)
 {
     // a track needs the GPS every few seconds; the firmware's default is every two minutes
@@ -703,14 +739,14 @@ void TFieldView::setRecording(bool on)
         meshtastic_Config_PositionConfig c = posCfg;
         c.gps_update_interval = want;
         posCfg = c;
-        controller->sendConfig(std::move(c), ownNode);
+        sendQuietly(std::move(c));
     } else if (!on && savedGpsInterval) {
         meshtastic_Config_PositionConfig c = posCfg;
         c.gps_update_interval = savedGpsInterval;
         posCfg = c;
         savedGpsInterval = 0;
         writeFlash(GPS_FILE, "0");
-        controller->sendConfig(std::move(c), ownNode);
+        sendQuietly(std::move(c));
     }
 }
 
@@ -755,7 +791,11 @@ void TFieldView::applySettings(bool preview)
         c.position_broadcast_secs = s.pos_every_s;
         c.position_broadcast_smart_enabled = s.pos_smart;
         posCfg = c;
-        controller->sendConfig(std::move(c), ownNode);
+        if (s.gps != applied.gps) { // turning the GPS on or off does need the reboot
+            commitQuietEdit();
+            controller->sendConfig(std::move(c), ownNode);
+        } else
+            sendQuietly(std::move(c)); // intervals (a mode, Settings › GPS): no reboot
     }
     if (hasDevCfg && s.tz != applied.tz && s.tz < time_zones().size()) {
         meshtastic_Config_DeviceConfig c = devCfg;
@@ -780,6 +820,7 @@ void TFieldView::applySettings(bool preview)
         }
         c.hop_limit = std::min<uint32_t>(7, std::max<uint32_t>(1, s.hops));
         lora = c;
+        commitQuietEdit();
         controller->sendConfig(std::move(c), ownNode); // the radio restarts
     }
     applied = s;
@@ -1377,6 +1418,7 @@ void TFieldView::task_handler(void)
         lastPoll = ms;
         pollLocalPosition();
         publishStatus(false);
+        saveQuietEdit();
         uint32_t now = (uint32_t)(ms / 1000);
         // the team: when something changed (at most once a second), and every minute for "5 min ago"
         if ((teamDirty && configComplete) || now - lastTeam >= 60) {
