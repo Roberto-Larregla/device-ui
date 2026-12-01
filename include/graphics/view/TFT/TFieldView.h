@@ -108,6 +108,7 @@ class TFieldView : public MeshtasticView
     void applySettings(bool preview);
     void saveSettings(void);
     void setRecording(bool on);
+    bool keyboardLight(bool on);
     void sendQuietly(meshtastic_Config_PositionConfig &&c);
     void commitQuietEdit(void);
     void saveQuietEdit(void);
@@ -181,6 +182,7 @@ class TFieldView : public MeshtasticView
     uint8_t ownSats = 0;
     int8_t ownBattery = -1;
     uint32_t savedGpsInterval = 0; // while recording a track
+    uint8_t kbdLightTries = 0;     // keyboard backlight not applied yet: tries left (one a second)
     uint32_t quietEditMs = 0;      // lv_tick of the last config sent in the open (uncommitted) edit
 
     // keys waiting for the interface's keypad

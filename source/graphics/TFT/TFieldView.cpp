@@ -443,6 +443,7 @@ void TFieldView::init(IClientBase *client)
     initPNGDecoder();
     storage = createStorage().release();
     sdMounted = storage && storage->mount() == IStorage::Status::Ok;
+    app->set_sd(sdMounted); // without a card the interface does not offer to save
     if (sdMounted) {
         app->load_routes();
         app->load_waypoints();
@@ -759,6 +760,20 @@ void TFieldView::saveSettings(void)
     writeFlash(SETTINGS_FILE, settings_to_text(app->settings()));
 }
 
+// T-Deck keyboard backlight. At startup the bus is not ready yet (the write fails with
+// ESP_ERR_INVALID_STATE): task_handler() tries again for a few seconds.
+bool TFieldView::keyboardLight(bool on)
+{
+#if defined(T_DECK) && !defined(ARCH_PORTDUINO)
+    Wire.beginTransmission(0x55); // T-Deck keyboard: backlight command
+    Wire.write(0x01);
+    Wire.write(on ? 127 : 0);
+    return Wire.endTransmission() == 0;
+#else
+    return true;
+#endif
+}
+
 void TFieldView::applySettings(bool preview)
 {
     const Settings &s = app->settings();
@@ -768,12 +783,7 @@ void TFieldView::applySettings(bool preview)
             displaydriver->setBrightness((uint8_t)std::min(255, std::max(10, (int)s.brightness) * 255 / 100));
         displaydriver->setScreenTimeout(s.screen_off_s);
     }
-#if defined(T_DECK) && !defined(ARCH_PORTDUINO)
-    Wire.beginTransmission(0x55); // T-Deck keyboard: backlight command
-    Wire.write(0x01);
-    Wire.write(s.kbd_light ? 127 : 0);
-    Wire.endTransmission();
-#endif
+    kbdLightTries = keyboardLight(s.kbd_light) ? 0 : 10;
     if (preview)
         return;
 
@@ -1422,6 +1432,10 @@ void TFieldView::task_handler(void)
         pollLocalPosition();
         publishStatus(false);
         saveQuietEdit();
+        if (kbdLightTries && keyboardLight(app->settings().kbd_light))
+            kbdLightTries = 0;
+        else if (kbdLightTries)
+            kbdLightTries--;
         uint32_t now = (uint32_t)(ms / 1000);
         // the team: when something changed (at most once a second), and every minute for "5 min ago"
         if ((teamDirty && configComplete) || now - lastTeam >= 60) {
@@ -1559,16 +1573,11 @@ bool TFieldView::writeFlash(const char *path, const std::string &content)
     return ok;
 }
 
+// The card is looked for only at startup: without one, each try blocked the screen 1-2 s
+// (the T-Deck has no card-detect pin), every minute while recording a track.
 bool TFieldView::sdReady(void)
 {
-    static uint32_t lastTry = 0;
-    if (!storage)
-        return false;
-    if (!sdMounted && lv_tick_elaps(lastTry) > 10000) { // card inserted later
-        lastTry = lv_tick_get();
-        sdMounted = storage->mount() == IStorage::Status::Ok;
-    }
-    return sdMounted;
+    return storage && sdMounted;
 }
 
 #endif
