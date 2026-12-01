@@ -723,7 +723,10 @@ void TFieldView::saveQuietEdit(void)
 {
     if (quietEditMs && lv_tick_get() - quietEditMs > 65000) {
         quietEditMs = 0;
-        controller->requestConfig(meshtastic_AdminMessage_ConfigType_POSITION_CONFIG, ownNode); // saves, no reboot
+        // any admin message: the firmware saves the idle transaction first (no reboot)
+        controller->sendAdminMessage(meshtastic_AdminMessage{.which_payload_variant = meshtastic_AdminMessage_get_config_request_tag,
+                                                             .get_config_request = meshtastic_AdminMessage_ConfigType_POSITION_CONFIG},
+                                     ownNode);
     }
 }
 
