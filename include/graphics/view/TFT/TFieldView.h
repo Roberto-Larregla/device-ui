@@ -169,7 +169,8 @@ class TFieldView : public MeshtasticView
     int8_t lastBattery = -2;
     uint8_t lastSats = 0xff;
     bool lastFix = false;
-    std::string lastName;
+    std::string lastName, lastTz;
+    bool lastHadTime = false;
     uint32_t localPosTime = 0;
     bool havePos = false;
     double ownLat = 0, ownLon = 0;

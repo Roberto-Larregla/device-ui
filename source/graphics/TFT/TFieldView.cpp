@@ -1008,6 +1008,7 @@ void TFieldView::updateDeviceConfig(const meshtastic_Config_DeviceConfig &cfg)
         setenv("TZ", cfg.tzdef, 1);
         tzset();
     }
+    publishStatus(true); // the clock in local time right away, not at the next minute
 }
 
 void TFieldView::updatePositionConfig(const meshtastic_Config_PositionConfig &cfg)
@@ -1265,7 +1266,11 @@ void TFieldView::publishStatus(bool force)
 {
     if (!app)
         return;
-    uint32_t now = nowUtc();
+    // The screen starts before the firmware sets the time zone: until then localtime() is UTC
+    // (hours off anywhere but UTC) and stayed on screen until the next minute. No zone yet: no clock.
+    const char *tzEnv = getenv("TZ");
+    std::string tz = tzEnv ? tzEnv : "";
+    uint32_t now = (!tz.empty() || hasDevCfg) ? nowUtc() : 0;
     time_t t = now ? (time_t)now : time(nullptr);
     struct tm lt;
     localtime_r(&t, &lt);
@@ -1273,9 +1278,10 @@ void TFieldView::publishStatus(bool force)
     std::string name = hasOwnUser ? ownUser.short_name : "";
     bool fix = havePos && (localPosTime ? now - localPosTime < 300 : true);
     if (!force && minute == lastStatusMinute && ownBattery == lastBattery && ownSats == lastSats && fix == lastFix &&
-        name == lastName)
+        name == lastName && tz == lastTz && (now != 0) == lastHadTime)
         return;
     lastStatusMinute = minute, lastBattery = ownBattery, lastSats = ownSats, lastFix = fix, lastName = name;
+    lastTz = tz, lastHadTime = now != 0;
 
     Status s;
     s.epoch = now;
