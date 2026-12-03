@@ -535,6 +535,10 @@ void TFieldView::connectHooks(void)
     app->on_recording = [this](bool on) { setRecording(on); };
 
     app->on_clear_chat = [this](const std::string &chatId, bool) {
+        // deleted before the stored messages finished loading: the older ones still to come
+        // for this chat are skipped (the deletion itself is saved below)
+        if (!messagesRestored)
+            clearedWhileRestoring.insert(chatId);
         if (chatId.rfind("node:", 0) == 0)
             controller->removeTextMessages(ownNode, (uint32_t)std::strtoul(chatId.c_str() + 5, nullptr, 10), 0);
         else {
@@ -1171,7 +1175,14 @@ void TFieldView::newMessage(uint32_t from, uint32_t to, uint8_t ch, const char *
 
 void TFieldView::restoreMessage(const LogMessage &msg)
 {
-    if (!app || msg.trashFlag || msg.status == LogMessage::eDeleted || msg._size == 0)
+    if (!app)
+        return;
+    std::string chat = chatFor(msg.from, msg.to, msg.ch);
+    if (msg.trashFlag) { // a "Delete" saved in the log: what was loaded so far for that chat goes
+        app->drop_messages(chat);
+        return;
+    }
+    if (msg.status == LogMessage::eDeleted || msg._size == 0 || clearedWhileRestoring.count(chat))
         return;
     Message m;
     m.mine = msg.from == ownNode;
@@ -1185,7 +1196,7 @@ void TFieldView::restoreMessage(const LogMessage &msg)
                    : msg.status == LogMessage::eFailed  ? "No enviado"
                    : msg.status == LogMessage::eNoResponse ? "Sin confirmar"
                                                           : "Enviado";
-    app->add_message(chatFor(msg.from, msg.to, msg.ch), m);
+    app->add_message(chat, m);
 }
 
 void TFieldView::textMessageStatus(uint32_t requestId, LogMessage::MsgStatus status)

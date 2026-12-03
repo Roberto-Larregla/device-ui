@@ -6,6 +6,7 @@
 
 #include <map>
 #include <memory>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -168,6 +169,7 @@ class TFieldView : public MeshtasticView
 
     std::map<uint32_t, uint32_t> sentText; // request id -> App message id
     std::map<uint32_t, uint32_t> sosText;  // request id -> node that must confirm the SOS
+    std::set<std::string> clearedWhileRestoring; // chats deleted before the stored messages finished loading
     bool teamDirty = true;
     uint32_t lastTeam = 0, lastStatusMinute = 0xffffffff, lastPoll = 0;
     int8_t lastBattery = -2;
