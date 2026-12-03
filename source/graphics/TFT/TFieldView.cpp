@@ -803,12 +803,12 @@ void TFieldView::applySettings(bool preview)
         controller->sendConfig(u, ownNode);
     }
     if (hasPosCfg && (s.gps != applied.gps || s.pos_every_s != applied.pos_every_s || s.pos_smart != applied.pos_smart ||
-                      s.pos_smart_s != applied.pos_smart_s)) {
+                      s.pos_smart_m != applied.pos_smart_m)) {
         meshtastic_Config_PositionConfig c = posCfg;
         c.gps_mode = s.gps ? meshtastic_Config_PositionConfig_GpsMode_ENABLED : meshtastic_Config_PositionConfig_GpsMode_DISABLED;
         c.position_broadcast_secs = s.pos_every_s;
         c.position_broadcast_smart_enabled = s.pos_smart;
-        c.broadcast_smart_minimum_interval_secs = s.pos_smart_s;
+        c.broadcast_smart_minimum_distance = s.pos_smart_m;
         posCfg = c;
         if (s.gps != applied.gps) { // turning the GPS on or off does need the reboot
             commitQuietEdit();
@@ -860,8 +860,8 @@ void TFieldView::mergeFirmwareSettings(void)
         if (posCfg.position_broadcast_secs)
             s.pos_every_s = (uint16_t)std::min<uint32_t>(65535, posCfg.position_broadcast_secs);
         s.pos_smart = posCfg.position_broadcast_smart_enabled;
-        // 0 = lo que trae Meshtastic (30 s)
-        s.pos_smart_s = (uint16_t)std::min<uint32_t>(3600, posCfg.broadcast_smart_minimum_interval_secs ? posCfg.broadcast_smart_minimum_interval_secs : 30);
+        // 0 = lo que trae Meshtastic (100 m)
+        s.pos_smart_m = (uint16_t)std::min<uint32_t>(2000, posCfg.broadcast_smart_minimum_distance ? posCfg.broadcast_smart_minimum_distance : 100);
     }
     if (hasDevCfg && devCfg.tzdef[0]) {
         int i = indexOf(time_zones(), devCfg.tzdef);
