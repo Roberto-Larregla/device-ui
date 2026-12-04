@@ -14,6 +14,7 @@ namespace tfield
 {
 class App;
 class TileSource;
+struct Position;
 } // namespace tfield
 
 class IStorage;
@@ -117,7 +118,9 @@ class TFieldView : public MeshtasticView
     // data for the interface
     void publishStatus(bool force);
     void publishTeam(void);
-    void publishOwnPosition(double lat, double lon, int32_t alt, uint32_t epoch, uint16_t acc);
+    // gps: what the firmware's GPS says about this reading (satellites, 2D/3D, DOP), if known
+    void publishOwnPosition(double lat, double lon, int32_t alt, uint32_t epoch, uint16_t acc,
+                            const tfield::Position *gps = nullptr);
     void pollLocalPosition(void);
     void mergeFirmwareSettings(void);
     std::string chatFor(uint32_t from, uint32_t to, uint8_t ch);

@@ -1302,13 +1302,16 @@ void TFieldView::handlePositionResponse(uint32_t from, uint32_t request_id, int3
 }
 
 // ------------------------------------------------------- status and team lists
-void TFieldView::publishOwnPosition(double lat, double lon, int32_t alt, uint32_t epoch, uint16_t acc)
+void TFieldView::publishOwnPosition(double lat, double lon, int32_t alt, uint32_t epoch, uint16_t acc,
+                                    const Position *gps)
 {
     havePos = true;
     ownLat = lat, ownLon = lon, ownAlt = alt;
     if (!app)
         return;
     Position p;
+    if (gps)
+        p = *gps;
     p.valid = true;
     p.lat = lat, p.lon = lon, p.alt = alt, p.acc_m = acc;
     app->set_position(p);
@@ -1322,13 +1325,24 @@ void TFieldView::pollLocalPosition(void)
 {
     if (&localPosition == nullptr)
         return;
-    // only the leading fields: the same in every protobuf version
+    // device-ui is compiled with the firmware's own generated mesh.pb.h: these are the fields of
+    // the pinned firmware (one that went away would fail the build, not read garbage)
     uint32_t t = localPosition.time;
     int32_t lat = localPosition.latitude_i, lon = localPosition.longitude_i;
     if (!t || t == localPosTime || (lat == 0 && lon == 0))
         return;
     localPosTime = t;
-    publishOwnPosition(lat * 1e-7, lon * 1e-7, localPosition.altitude, t, 0);
+    // the GPS reading behind this fix, for Settings › GPS & position: satellites in use (the
+    // firmware only knows them with a fix), 2D/3D (GSA), GPS/DGPS (GGA) and DOP × 100
+    Position gps;
+    gps.sats = (uint8_t)std::min<uint32_t>(localPosition.sats_in_view, 255);
+    gps.fix_type = (uint8_t)std::min<uint32_t>(localPosition.fix_type, 255);
+    gps.fix_quality = (uint8_t)std::min<uint32_t>(localPosition.fix_quality, 255);
+    gps.hdop = (uint16_t)std::min<uint32_t>(localPosition.HDOP, 65535);
+    gps.pdop = (uint16_t)std::min<uint32_t>(localPosition.PDOP, 65535);
+    if (gps.sats) // the header's "GPS 9" follows the live fix, not the last broadcast
+        ownSats = gps.sats;
+    publishOwnPosition(lat * 1e-7, lon * 1e-7, localPosition.altitude, t, 0, &gps);
 }
 
 void TFieldView::publishStatus(bool force)

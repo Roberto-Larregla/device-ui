@@ -25,7 +25,7 @@
     "libdeflate": "https://github.com/mverch67/libdeflate/archive/7291dd18ed11df673cce8e33b7f432a1273f1945.zip",
     "nanopb/Nanopb": "https://github.com/nanopb/nanopb/archive/refs/tags/nanopb-0.4.9.1.zip",
     "bitbank2/PNGdec": "https://github.com/mverch67/PNGdec/archive/d88b6fe2ec8d49c2b097a529b34d1d615ca5cf1b.zip",
-    "t-field-ui": "https://github.com/Roberto-Larregla/t-field-ui/archive/ae16313e8830b6c66a52b4a4287a3b50b6c24206.zip"
+    "t-field-ui": "https://github.com/Roberto-Larregla/t-field-ui/archive/1130dc6ab86a4ad93931abeb8f9e964d20eb6de2.zip"
   },
   "build": {
     "libArchive": true,
