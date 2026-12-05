@@ -47,6 +47,22 @@ extern fs::FS &persistentFS; // ViewController.cpp: LittleFS in the device, a fo
 // broadcast. Weak: a build without the firmware (the native tests) simply has none.
 extern meshtastic_Position localPosition __attribute__((weak));
 
+// Tone preview: the firmware's external notification module plays its ringtone (in RAM) through
+// the speaker; T-Field writes the tone being chosen there and asks for one notification. Only
+// the module's pointer and that one method are needed, so only they are declared here.
+#if defined(USE_I2S_BUZZER) && !defined(ARCH_PORTDUINO)
+#include "mesh/generated/meshtastic/rtttl.pb.h"
+#define TFIELD_TONE_PREVIEW 1
+class ExternalNotificationModule
+{
+  public:
+    void startNotification();
+};
+extern ExternalNotificationModule *externalNotificationModule __attribute__((weak));
+extern meshtastic_RTTTLConfig rtttlConfig __attribute__((weak));
+extern meshtastic_LocalModuleConfig moduleConfig __attribute__((weak));
+#endif
+
 using namespace tfield;
 
 namespace
@@ -107,6 +123,22 @@ int indexOf(const std::vector<Option> &opts, const char *code)
 {
     for (size_t i = 0; code && i < opts.size(); i++)
         if (std::strcmp(opts[i].code, code) == 0)
+            return (int)i;
+    return -1;
+}
+
+// The firmware's ringtone among T-Field's tones: the same text, or else the same name (before ':')
+int toneIndex(const std::string &rtttl)
+{
+    const auto &t = tones();
+    for (size_t i = 0; i < t.size(); i++)
+        if (rtttl == t[i].rtttl)
+            return (int)i;
+    size_t colon = rtttl.find(':');
+    if (colon == std::string::npos || colon == 0)
+        return -1;
+    for (size_t i = 0; i < t.size(); i++)
+        if (std::strncmp(t[i].rtttl, rtttl.c_str(), colon + 1) == 0)
             return (int)i;
     return -1;
 }
@@ -487,6 +519,21 @@ void TFieldView::connectHooks(void)
     if (displaydriver && displaydriver->hasTouch())
         app->on_calibrate_touch = [this] { calibrateRequested = true; };
 #endif
+#ifdef TFIELD_TONE_PREVIEW
+    if (&rtttlConfig && &externalNotificationModule)
+        app->on_play_tone = [this](const char *rtttl) {
+            if (!rtttl || !*rtttl)
+                return;
+            applySound(false); // sound just turned on: the module has to be on to play it
+            // the chosen tone is saved now (the firmware writes it only when it changes, so it
+            // cannot be put in RAM just to hear it); it plays once the firmware has it
+            fwRingtone = rtttl;
+            hasRingtone = true;
+            controller->sendConfig(rtttl, ownNode);
+            previewTone = rtttl;
+            previewAt = lv_tick_get();
+        };
+#endif
 
     app->on_send_text = [this](const std::string &chatId, const std::string &text) {
         sendText(chatId, text, app->last_sent_id(), 0);
@@ -575,15 +622,12 @@ void TFieldView::connectHooks(void)
             channels[index] = Channel{};
             teamChannelIndex = -1;
         } else {
-            ch.has_settings = true;
-            copyText(ch.settings.name, sizeof(ch.settings.name), name);
-            ch.settings.psk.size = (pb_size_t)key.size();
-            std::memcpy(ch.settings.psk.bytes, key.data(), key.size());
-            ch.role = meshtastic_Channel_Role_SECONDARY;
-            channels[index] = Channel{true, false, name};
+            ch = teamChannel(index, name, key);
+            channels[index] = Channel{true, false, name, ch};
             teamChannelIndex = index;
         }
         controller->sendConfig(ch, ownNode);
+        fixChannels(); // and no position on the channels before it
     };
 
     app->on_channel_invite = [this](uint32_t num, const std::string &name, const ChannelKey &key) {
@@ -728,14 +772,132 @@ void TFieldView::shareWaypoint(uint32_t to, uint8_t ch, bool pkc, const std::str
 // edit transaction that is not committed: no reboot and the change is live at once. The
 // firmware saves an edit transaction idle for 60 s, without rebooting, when the next admin
 // message arrives; saveQuietEdit() sends one.
-void TFieldView::sendQuietly(meshtastic_Config_PositionConfig &&c)
+void TFieldView::beginQuietEdit(void)
 {
     if (!quietEditMs)
         controller->sendAdminMessage(meshtastic_AdminMessage{.which_payload_variant = meshtastic_AdminMessage_begin_edit_settings_tag,
                                                              .begin_edit_settings = true},
                                      ownNode);
+    quietEditMs = lv_tick_get() | 1;
+}
+
+void TFieldView::sendQuietly(meshtastic_Config_PositionConfig &&c)
+{
+    beginQuietEdit();
     controller->sendConfig(std::move(c), ownNode);
     quietEditMs = lv_tick_get() | 1;
+}
+
+// Meshtastic 2.8 does not send the battery to the mesh unless asked to ("device telemetry"):
+// T-Field always shares it, as often as the mode says. On a public channel the firmware
+// coerces anything under 30 min to 30 min at the next boot; T-Field offers 30 min or more.
+void TFieldView::shareBattery(void)
+{
+    if (!hasTelemCfg || !haveApplied)
+        return;
+    uint32_t want = std::max<uint32_t>(BAT_EVERY_MIN_S, app->settings().bat_every_s);
+    if (telemCfg.device_telemetry_enabled && telemCfg.device_update_interval == want)
+        return;
+    meshtastic_ModuleConfig_TelemetryConfig c = telemCfg;
+    c.device_telemetry_enabled = true;
+    c.device_update_interval = want;
+    telemCfg = c;
+    beginQuietEdit(); // a module config reboots the device, except inside an edit
+    controller->sendConfig(std::move(c), ownNode);
+}
+
+// Sound of incoming messages: the external notification module plays the ringtone through the
+// speaker. "All" and "direct only" leave out the system beeps (Meshtastic's start melody);
+// "direct only" mutes the channels (a direct message is never muted by a channel).
+void TFieldView::applySound(bool force)
+{
+    if (!hasNotifCfg || !hasDevCfg)
+        return;
+    const Settings &s = app->settings();
+    bool on = s.sound != SOUND_NONE;
+    meshtastic_ModuleConfig_ExternalNotificationConfig n = notifCfg;
+    if (on) {
+        n.enabled = true;
+        n.alert_message_buzzer = true;
+        n.nag_timeout = 0;
+#ifdef USE_I2S_BUZZER
+        n.use_i2s_as_buzzer = true;
+        n.use_pwm = false;
+#else
+        n.use_pwm = true;
+#endif
+    } else {
+        n.alert_message_buzzer = false;
+    }
+    if (force || n.enabled != notifCfg.enabled || n.alert_message_buzzer != notifCfg.alert_message_buzzer ||
+        n.nag_timeout != notifCfg.nag_timeout || n.use_i2s_as_buzzer != notifCfg.use_i2s_as_buzzer ||
+        n.use_pwm != notifCfg.use_pwm) {
+        notifCfg = n;
+        beginQuietEdit();
+        controller->sendConfig(meshtastic_ModuleConfig_ExternalNotificationConfig{n}, ownNode);
+    }
+    auto mode = on ? meshtastic_Config_DeviceConfig_BuzzerMode_NOTIFICATIONS_ONLY : meshtastic_Config_DeviceConfig_BuzzerMode_DISABLED;
+    if (devCfg.buzzer_mode != mode) {
+        devCfg.buzzer_mode = mode;
+        meshtastic_Config_DeviceConfig c = devCfg;
+        beginQuietEdit();
+        controller->sendConfig(std::move(c), ownNode);
+    }
+    bool mute = s.sound == SOUND_DIRECT;
+    for (int i = 0; i < c_max_channels; i++) {
+        meshtastic_Channel &raw = channels[i].raw;
+        if (!channels[i].used || !raw.has_settings) // never send settings the radio did not give us
+            continue;
+        bool muted = raw.settings.has_module_settings && raw.settings.module_settings.is_muted;
+        if (muted == mute)
+            continue;
+        raw.settings.has_module_settings = true;
+        raw.settings.module_settings.is_muted = mute;
+        controller->sendConfig(raw, ownNode);
+    }
+    if (on && s.tone < tones().size() && (!hasRingtone || fwRingtone != tones()[s.tone].rtttl)) {
+        fwRingtone = tones()[s.tone].rtttl;
+        hasRingtone = true;
+        controller->sendConfig(fwRingtone.c_str(), ownNode);
+    }
+}
+
+// The team's private channel carries the exact position (Meshtastic 2.8 sends it on the first
+// channel with a precision, and never exactly on a public one): full precision there, none on
+// the channels before it, so it goes to the team and not to the whole mesh.
+meshtastic_Channel TFieldView::teamChannel(int index, const std::string &name, const ChannelKey &key) const
+{
+    meshtastic_Channel ch = meshtastic_Channel_init_default;
+    ch.index = (int8_t)index;
+    ch.has_settings = true;
+    copyText(ch.settings.name, sizeof(ch.settings.name), name);
+    ch.settings.psk.size = (pb_size_t)key.size();
+    std::memcpy(ch.settings.psk.bytes, key.data(), key.size());
+    ch.settings.has_module_settings = true;
+    ch.settings.module_settings.position_precision = 32;
+    ch.settings.module_settings.is_muted = app->settings().sound == SOUND_DIRECT;
+    ch.role = meshtastic_Channel_Role_SECONDARY;
+    return ch;
+}
+
+void TFieldView::fixChannels(void)
+{
+    if (teamChannelIndex < 1 || teamChannelIndex >= c_max_channels)
+        return;
+    meshtastic_Channel &team = channels[teamChannelIndex].raw;
+    if (team.has_settings && (!team.settings.has_module_settings || team.settings.module_settings.position_precision != 32)) {
+        team.settings.has_module_settings = true;
+        team.settings.module_settings.position_precision = 32;
+        controller->sendConfig(team, ownNode);
+    }
+    for (int i = 0; i < teamChannelIndex; i++) {
+        meshtastic_Channel &raw = channels[i].raw;
+        if (!channels[i].used || !raw.has_settings || !raw.settings.has_module_settings ||
+            raw.settings.module_settings.position_precision == 0)
+            continue;
+        raw.settings.module_settings.position_precision = 0;
+        controller->sendConfig(raw, ownNode);
+    }
 }
 
 // A change that needs the reboot (LoRa, GPS on or off): close the open edit first, so that the
@@ -869,6 +1031,8 @@ void TFieldView::applySettings(bool preview)
         controller->sendConfig(std::move(c), ownNode); // the radio restarts
     }
     applied = s;
+    shareBattery();
+    applySound(false);
 }
 
 // The radio is the authority for its own settings: names, GPS, time zone and LoRa.
@@ -893,6 +1057,21 @@ void TFieldView::mergeFirmwareSettings(void)
         int i = indexOf(time_zones(), devCfg.tzdef);
         if (i >= 0)
             s.tz = (uint8_t)i;
+    }
+    if (hasNotifCfg && hasDevCfg) {
+        bool on = notifCfg.enabled && notifCfg.alert_message_buzzer &&
+                  devCfg.buzzer_mode != meshtastic_Config_DeviceConfig_BuzzerMode_DISABLED &&
+                  devCfg.buzzer_mode != meshtastic_Config_DeviceConfig_BuzzerMode_SYSTEM_ONLY;
+        bool muted = devCfg.buzzer_mode == meshtastic_Config_DeviceConfig_BuzzerMode_DIRECT_MSG_ONLY;
+        for (int i = 0; i < c_max_channels; i++)
+            muted |= channels[i].used && channels[i].raw.settings.has_module_settings &&
+                     channels[i].raw.settings.module_settings.is_muted;
+        s.sound = !on ? SOUND_NONE : muted ? SOUND_DIRECT : SOUND_ALL;
+    }
+    if (hasRingtone) {
+        int i = toneIndex(fwRingtone);
+        if (i >= 0)
+            s.tone = (uint8_t)i;
     }
     if (hasLora) {
         int i = indexOf(lora_regions(), codeOf(REGIONS, lora.region));
@@ -952,6 +1131,8 @@ void TFieldView::configCompleted(void)
     if (savedGpsInterval && hasPosCfg && !app->track().recording)
         setRecording(false); // restore the GPS interval a power loss left behind
     mergeFirmwareSettings(); // also the baseline for later changes
+    shareBattery();          // Meshtastic 2.8 keeps the battery to itself unless asked
+    fixChannels();           // the team channel carries the exact position
     teamDirty = true;
     publishStatus(true);
 }
@@ -1090,12 +1271,42 @@ void TFieldView::updateChannelConfig(const meshtastic_Channel &ch)
     if (ch.index < 0 || ch.index >= c_max_channels)
         return;
     Channel &c = channels[ch.index];
+    c.raw = ch;
     c.used = ch.role != meshtastic_Channel_Role_DISABLED;
     c.primary = ch.role == meshtastic_Channel_Role_PRIMARY;
     c.name = ch.has_settings ? ch.settings.name : "";
     const Settings &s = app->settings();
     if (c.used && s.channel.on && c.name == s.channel.name)
         teamChannelIndex = ch.index;
+}
+
+void TFieldView::updateTelemetryModule(const meshtastic_ModuleConfig_TelemetryConfig &cfg)
+{
+    telemCfg = cfg;
+    hasTelemCfg = true;
+}
+
+void TFieldView::updateExtNotificationModule(const meshtastic_ModuleConfig_ExternalNotificationConfig &cfg)
+{
+    notifCfg = cfg;
+    hasNotifCfg = true;
+}
+
+// The ringtone comes after the configuration (ViewController asks for it at the end)
+void TFieldView::updateRingtone(const char rtttl[231])
+{
+    fwRingtone.assign(rtttl, strnlen(rtttl, 230));
+    hasRingtone = true;
+    if (!app || !haveApplied)
+        return;
+    int i = toneIndex(fwRingtone);
+    if (i >= 0 && i != app->settings().tone) {
+        Settings s = app->settings();
+        s.tone = (uint8_t)i;
+        app->set_settings(s);
+        applied.tone = s.tone;
+    } else if (i < 0 && app->settings().sound != SOUND_NONE)
+        applySound(false); // a ringtone T-Field does not offer (or "Silent"): the chosen one
 }
 
 void TFieldView::updateDeviceConfig(const meshtastic_Config_DeviceConfig &cfg)
@@ -1527,6 +1738,19 @@ void TFieldView::task_handler(void)
         calibrateRequested = false;
         calibrateTouch();
     }
+#ifdef TFIELD_TONE_PREVIEW
+    if (!previewTone.empty()) {
+        // once the firmware has the tone and the sound on (the admin messages take a moment)
+        bool ready = &moduleConfig && moduleConfig.external_notification.enabled &&
+                     moduleConfig.external_notification.alert_message_buzzer &&
+                     std::strncmp(rtttlConfig.ringtone, previewTone.c_str(), sizeof(rtttlConfig.ringtone)) == 0;
+        if (ready || lv_tick_get() - previewAt > 2000) {
+            if (ready && externalNotificationModule)
+                externalNotificationModule->startNotification();
+            previewTone.clear();
+        }
+    }
+#endif
     uint32_t ms = lv_tick_get();
     if (ms - lastPoll >= 1000) {
         lastPoll = ms;

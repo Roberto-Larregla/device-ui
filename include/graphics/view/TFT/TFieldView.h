@@ -64,6 +64,9 @@ class TFieldView : public MeshtasticView
     bool hasKnownNodeForPacket(uint32_t nodeNum) const override;
 
     void updateChannelConfig(const meshtastic_Channel &ch) override;
+    void updateTelemetryModule(const meshtastic_ModuleConfig_TelemetryConfig &cfg) override;
+    void updateExtNotificationModule(const meshtastic_ModuleConfig_ExternalNotificationConfig &cfg) override;
+    void updateRingtone(const char rtttl[231]) override;
     void updateDeviceConfig(const meshtastic_Config_DeviceConfig &cfg) override;
     void updatePositionConfig(const meshtastic_Config_PositionConfig &cfg) override;
     void updateLoRaConfig(const meshtastic_Config_LoRaConfig &cfg) override;
@@ -113,6 +116,11 @@ class TFieldView : public MeshtasticView
     void setRecording(bool on);
     bool keyboardLight(bool on);
     void sendQuietly(meshtastic_Config_PositionConfig &&c);
+    void beginQuietEdit(void);
+    void shareBattery(void);
+    void applySound(bool force);
+    void fixChannels(void);
+    meshtastic_Channel teamChannel(int index, const std::string &name, const tfield::ChannelKey &key) const;
     void commitQuietEdit(void);
     void saveQuietEdit(void);
 
@@ -159,6 +167,7 @@ class TFieldView : public MeshtasticView
         bool used = false;
         bool primary = false;
         std::string name;
+        meshtastic_Channel raw = meshtastic_Channel_init_default; // as the radio has it
     };
     Channel channels[c_max_channels];
     meshtastic_Config_LoRaConfig lora{};
@@ -201,6 +210,16 @@ class TFieldView : public MeshtasticView
     meshtastic_DeviceUIConfig uiCfg{};
     bool hasUiCfg = false;
     bool calibrateRequested = false; // run in task_handler, outside LVGL's event processing
+    // Meshtastic 2.8 shares battery and position only when asked to; T-Field asks
+    meshtastic_ModuleConfig_TelemetryConfig telemCfg{};
+    bool hasTelemCfg = false;
+    // sound: the external notification module plays the ringtone through the speaker
+    meshtastic_ModuleConfig_ExternalNotificationConfig notifCfg{};
+    bool hasNotifCfg = false;
+    std::string fwRingtone;
+    bool hasRingtone = false;
+    std::string previewTone;   // a tone to play once the firmware has it (Settings › Messages › Tone)
+    uint32_t previewAt = 0;
     void calibrateTouch(void);
 
     // keys waiting for the interface's keypad
