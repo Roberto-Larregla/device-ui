@@ -483,6 +483,11 @@ void TFieldView::connectHooks(void)
 {
     app->random_bytes = [](uint8_t *buf, size_t n) { fillRandom(buf, n); };
 
+#ifndef CUSTOM_TOUCH_DRIVER
+    if (displaydriver && displaydriver->hasTouch())
+        app->on_calibrate_touch = [this] { calibrateRequested = true; };
+#endif
+
     app->on_send_text = [this](const std::string &chatId, const std::string &text) {
         sendText(chatId, text, app->last_sent_id(), 0);
     };
@@ -639,6 +644,27 @@ void TFieldView::connectHooks(void)
     app->on_delete_file = [this](const std::string &path) { return sdReady() && storage->remove(path.c_str()); };
 }
 
+// ------------------------------------------------------------ touch calibration
+// The panel's own routine (as in the stock UI): a marker in each corner, tap its tip. It draws
+// straight to the panel, so the interface is redrawn afterwards. The values are kept in the
+// firmware's UI configuration, where the stock UI keeps them too.
+void TFieldView::calibrateTouch(void)
+{
+    if (!displaydriver)
+        return;
+    auto themed = [](uint32_t hex) { return g_dark ? dark_of(hex) : hex; };
+    uint16_t cal[8] = {};
+    if (!displaydriver->calibrateTouch(cal, tr("Toca la punta de cada flecha"), themed(col::INK), themed(col::SURF)))
+        return;
+    if (hasUiCfg) {
+        uiCfg.calibration_data.size = 16;
+        std::memcpy(uiCfg.calibration_data.bytes, cal, 16);
+        controller->storeUIConfig(uiCfg);
+    }
+    lv_obj_invalidate(lv_screen_active());
+    lv_obj_invalidate(lv_layer_top());
+}
+
 // --------------------------------------------------------------------- sending
 void TFieldView::sendText(const std::string &chatId, const std::string &text, uint32_t msgId, uint32_t sosNode)
 {
@@ -667,7 +693,7 @@ void TFieldView::sendText(const std::string &chatId, const std::string &text, ui
     if (sosText.size() > 64)
         sosText.erase(sosText.begin());
     if (msgId)
-        sentText[id] = msgId;
+        sentText[id] = Sent{msgId, lv_tick_get(), to != BROADCAST, false};
     if (sosNode)
         sosText[id] = sosNode;
     std::string t = text.substr(0, std::min(text.size(), (size_t)meshtastic_Constants_DATA_PAYLOAD_LEN - 1));
@@ -888,7 +914,17 @@ void TFieldView::mergeFirmwareSettings(void)
 // ------------------------------------------------------------- startup states
 bool TFieldView::setupUIConfig(const meshtastic_DeviceUIConfig &uiconfig)
 {
-    // T-Field keeps its own settings; nothing to take from the stock UI's configuration
+    // T-Field keeps its own settings; from the stock UI's configuration only the touch
+    // calibration is used (it may have been made with the stock UI). The rest is kept as is,
+    // so that storing a new calibration changes nothing else.
+    uiCfg = uiconfig;
+    hasUiCfg = true;
+    uint16_t *cal = (uint16_t *)uiCfg.calibration_data.bytes;
+    if (displaydriver && uiCfg.calibration_data.size == 16 && (cal[0] || cal[7])) {
+#ifndef IGNORE_CALIBRATION_DATA
+        displaydriver->calibrate(cal); // only applies the stored values: it does not ask for taps
+#endif
+    }
     if (state < MeshtasticView::eSetupUIConfig)
         state = MeshtasticView::eSetupUIConfig;
     return true;
@@ -1203,6 +1239,16 @@ void TFieldView::restoreMessage(const LogMessage &msg)
     app->add_message(chat, m);
 }
 
+// The controller reports the routing answer here before textMessageStatus(): keep why it failed
+void TFieldView::handleResponse(uint32_t, uint32_t id, const meshtastic_Routing &routing, const meshtastic_MeshPacket &)
+{
+    if (routing.which_variant != meshtastic_Routing_error_reason_tag || !sentText.count(id))
+        return;
+    if (sendError.size() > 64)
+        sendError.erase(sendError.begin());
+    sendError[id] = routing.error_reason;
+}
+
 void TFieldView::textMessageStatus(uint32_t requestId, LogMessage::MsgStatus status)
 {
     auto sos = sosText.find(requestId);
@@ -1215,15 +1261,37 @@ void TFieldView::textMessageStatus(uint32_t requestId, LogMessage::MsgStatus sta
     auto it = sentText.find(requestId);
     if (it == sentText.end())
         return;
+    int error = meshtastic_Routing_Error_NONE;
+    auto err = sendError.find(requestId);
+    if (err != sendError.end()) {
+        error = err->second;
+        sendError.erase(err);
+    }
+    uint32_t msgId = it->second.msgId;
     switch (status) {
     case LogMessage::eAcked:
-        app->set_message_status(it->second, "Entregado");
+        app->set_message_status(msgId, "Entregado");
         break;
     case LogMessage::eNoResponse:
-        app->set_message_status(it->second, "Sin confirmar");
+        app->set_message_status(msgId, "Sin confirmar");
         break;
     case LogMessage::eFailed:
-        app->set_message_status(it->second, "No enviado");
+        switch (error) {
+        // direct messages travel end-to-end encrypted: one of the two nodes lacks the other's
+        // public key, or has an old one (the other node was reinstalled with a full erase)
+        case meshtastic_Routing_Error_NO_CHANNEL:
+        case meshtastic_Routing_Error_PKI_FAILED:
+        case meshtastic_Routing_Error_PKI_UNKNOWN_PUBKEY:
+        case meshtastic_Routing_Error_PKI_SEND_FAIL_PUBLIC_KEY:
+            app->set_message_status(msgId, "Error de clave");
+            break;
+        case meshtastic_Routing_Error_MAX_RETRANSMIT: // it went out, and nobody confirmed it
+            app->set_message_status(msgId, "Sin confirmar");
+            break;
+        default:
+            app->set_message_status(msgId, "No enviado");
+            break;
+        }
         break;
     default:
         return; // heard by a repeater: still on its way
@@ -1455,12 +1523,25 @@ void TFieldView::task_handler(void)
     MeshtasticView::task_handler();
     if (!uiStarted)
         return;
+    if (calibrateRequested) {
+        calibrateRequested = false;
+        calibrateTouch();
+    }
     uint32_t ms = lv_tick_get();
     if (ms - lastPoll >= 1000) {
         lastPoll = ms;
         pollLocalPosition();
         publishStatus(false);
         saveQuietEdit();
+        // a direct message with no answer at all (no ack, no nak) after 90 s: "Sin confirmar",
+        // as the message log stores it. A late answer can still turn it into "Entregado".
+        for (auto &kv : sentText) {
+            Sent &s = kv.second;
+            if (s.direct && !s.late && ms - s.at > 90000) {
+                s.late = true;
+                app->set_message_status(s.msgId, "Sin confirmar");
+            }
+        }
         if (kbdLightTries && keyboardLight(app->settings().kbd_light))
             kbdLightTries = 0;
         else if (kbdLightTries)

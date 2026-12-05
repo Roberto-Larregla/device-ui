@@ -23,6 +23,9 @@ class DisplayDriver
     DisplayDriver(uint16_t width, uint16_t height);
     virtual void init(DeviceGUI *gui);
     virtual bool calibrate(uint16_t parameters[8]) { return false; }
+    // Interactive touch calibration (tap the marker in each corner) drawn with the caller's hint
+    // text and colors (0xRRGGBB); fills parameters and applies them. false: not supported.
+    virtual bool calibrateTouch(uint16_t parameters[8], const char *hint, uint32_t fg, uint32_t bg) { return false; }
     virtual bool hasTouch(void) { return false; }
     virtual bool hasButton(void) { return false; }
     virtual bool hasLight(void) { return false; }

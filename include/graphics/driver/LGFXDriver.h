@@ -34,6 +34,7 @@ template <class LGFX> class LGFXDriver : public TFTDriver<LGFX>
     LGFXDriver(const DisplayDriverConfig &cfg);
     void init(DeviceGUI *gui) override;
     bool calibrate(uint16_t parameters[8]) override;
+    bool calibrateTouch(uint16_t parameters[8], const char *hint, uint32_t fg, uint32_t bg) override;
     bool hasTouch(void) override;
     bool hasButton(void) override { return lgfx->hasButton(); }
     bool hasLight(void) override { return lgfx->light(); }
@@ -664,6 +665,40 @@ template <class LGFX> bool LGFXDriver<LGFX>::calibrate(uint16_t parameters[8])
                parameters[2], parameters[3], parameters[4], parameters[5], parameters[6], parameters[7]);
 #endif
     return true;
+}
+
+template <class LGFX>
+bool LGFXDriver<LGFX>::calibrateTouch(uint16_t parameters[8], const char *hint, uint32_t fg, uint32_t bg)
+{
+#ifndef CUSTOM_TOUCH_DRIVER
+    if (!hasTouch())
+        return false;
+    auto rgb565 = [](uint32_t c) { return LGFX::color565((c >> 16) & 0xff, (c >> 8) & 0xff, c & 0xff); };
+    std::uint16_t fg565 = rgb565(fg), bg565 = rgb565(bg);
+    calibrating = true;
+    {
+        // blocks until every marker was tapped, holding the bus (see calibrate() above)
+        ISpiLock::Guard bus;
+        lgfx->fillScreen(bg565);
+        lgfx->setFont(&fonts::Font2);
+        lgfx->setTextSize(1);
+        lgfx->setTextDatum(textdatum_t::middle_center);
+        lgfx->setTextColor(fg565, bg565);
+        lgfx->drawString(hint ? hint : "", lgfx->width() >> 1, lgfx->height() >> 1);
+        lgfx->setTextDatum(textdatum_t::top_left);
+        lgfx->setFont(&fonts::Font0);
+        if (lgfx->isEPD())
+            std::swap(fg565, bg565);
+        lgfx->calibrateTouch(parameters, fg565, bg565, std::max(lgfx->width(), lgfx->height()) >> 3);
+        lgfx->setTouchCalibrate(parameters);
+    }
+    calibrating = false;
+    ILOG_DEBUG("Touchscreen calibration parameters: {%d, %d, %d, %d, %d, %d, %d, %d}", parameters[0], parameters[1],
+               parameters[2], parameters[3], parameters[4], parameters[5], parameters[6], parameters[7]);
+    return true;
+#else
+    return false;
+#endif
 }
 
 template <class LGFX> void LGFXDriver<LGFX>::setBrightness(uint8_t brightness)

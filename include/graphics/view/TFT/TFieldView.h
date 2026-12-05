@@ -74,6 +74,7 @@ class TFieldView : public MeshtasticView
     void restoreMessage(const LogMessage &msg) override;
     void textMessageStatus(uint32_t requestId, LogMessage::MsgStatus status) override;
     void handleResponse(uint32_t from, uint32_t id, const meshtastic_RouteDiscovery &route) override;
+    void handleResponse(uint32_t from, uint32_t id, const meshtastic_Routing &routing, const meshtastic_MeshPacket &p) override;
     void handlePositionResponse(uint32_t from, uint32_t request_id, int32_t rx_rssi, float rx_snr, bool isNeighbor) override;
     void screenSaving(bool enabled) override;
 
@@ -170,7 +171,14 @@ class TFieldView : public MeshtasticView
     tfield::Settings applied; // Meshtastic's part of the settings as the radio has it
     bool haveApplied = false;
 
-    std::map<uint32_t, uint32_t> sentText; // request id -> App message id
+    struct Sent {
+        uint32_t msgId = 0;   // App message id
+        uint32_t at = 0;      // lv_tick when it was sent
+        bool direct = false;  // to one node (a channel: nobody confirms)
+        bool late = false;    // no answer in time: shown as "Sin confirmar" (an answer may still come)
+    };
+    std::map<uint32_t, Sent> sentText;     // request id -> the message sent
+    std::map<uint32_t, int> sendError;     // request id -> routing error that came back for it
     std::map<uint32_t, uint32_t> sosText;  // request id -> node that must confirm the SOS
     std::set<std::string> clearedWhileRestoring; // chats deleted before the stored messages finished loading
     bool teamDirty = true;
@@ -189,6 +197,11 @@ class TFieldView : public MeshtasticView
     uint32_t savedGpsInterval = 0; // while recording a track
     uint8_t kbdLightTries = 0;     // keyboard backlight not applied yet: tries left (one a second)
     uint32_t quietEditMs = 0;      // lv_tick of the last config sent in the open (uncommitted) edit
+    // the stock UI's configuration as stored by the firmware: only its touch calibration is used
+    meshtastic_DeviceUIConfig uiCfg{};
+    bool hasUiCfg = false;
+    bool calibrateRequested = false; // run in task_handler, outside LVGL's event processing
+    void calibrateTouch(void);
 
     // keys waiting for the interface's keypad
     struct KeyEvent {
