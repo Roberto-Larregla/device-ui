@@ -123,7 +123,10 @@ bool AsyncMessageLog::remove(uint32_t from, uint32_t to, uint8_t channel)
                                                          : ((item.entry->from == from && item.entry->to == to) ||
                                                             (item.entry->from == to && item.entry->to == from))));
     });
-    pending.push_back(
+    // The chat's own queued entries are gone, so the tombstone can go first: it is saved at once
+    // instead of waiting (up to the response timeout) behind another chat's unanswered message,
+    // which a power cut would lose. Entries queued later still follow it.
+    pending.push_front(
         Pending{std::make_unique<LogMessageEnv>(from, to, channel, 0, LogMessage::eDefault, true, 0, nullptr), 0, 0, 0, clear});
     return true;
 }

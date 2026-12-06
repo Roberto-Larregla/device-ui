@@ -287,6 +287,24 @@ TEST_CASE("chat deletion cancels unresolved entries before writing its tombstone
     CHECK(recorder.entries[0]->length() == 0);
 }
 
+TEST_CASE("a deletion is saved at once, not behind another chat's unanswered message")
+{
+    // the T-Deck is switched off by cutting the power: a deletion left waiting up to a minute
+    // behind a message that is still waiting for its acknowledgement would be lost
+    Recorder recorder;
+    AsyncMessageLog log([&](const LogMessageEnv &entry) { return recorder.write(entry); }, [] { return true; });
+    REQUIRE(log.append(message(1, 3, 0), 42, 60000)); // to another node, not answered yet
+    REQUIRE(log.remove(1, 2, 0));
+    REQUIRE(log.start());
+    REQUIRE(recorder.waitFor(1, std::chrono::milliseconds(500)));
+    CHECK(recorder.entries[0]->trashFlag);
+    CHECK(recorder.entries[0]->to == 2);
+    REQUIRE(log.prepareShutdown(1000));
+    REQUIRE(recorder.entries.size() == 2); // the unanswered message is still saved, after it
+    CHECK(!recorder.entries[1]->trashFlag);
+    CHECK(recorder.entries[1]->to == 3);
+}
+
 TEST_CASE("broadcast deletion cancels queued messages from every sender on that channel")
 {
     Recorder recorder;
