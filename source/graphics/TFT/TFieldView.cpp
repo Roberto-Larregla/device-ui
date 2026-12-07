@@ -565,6 +565,10 @@ void TFieldView::connectHooks(void)
         controller->requestPosition(num, it != nodeDb.end() ? it->second.channel : 0, id);
     };
 
+    // Equipo › deslizar hacia abajo: la lista al día ya (hace cuánto, señal), sin usar la radio;
+    // sale en la próxima vuelta del bucle (como mucho, un segundo)
+    app->on_refresh_nodes = [this]() { teamDirty = true; };
+
     app->on_traceroute = [this](uint32_t num) {
         auto it = nodeDb.find(num);
         uint32_t id = requests.addRequest(num, ResponseHandler::TraceRouteRequest, (void *)(uintptr_t)num);
