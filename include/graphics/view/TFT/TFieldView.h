@@ -70,6 +70,8 @@ class TFieldView : public MeshtasticView
     void updateDeviceConfig(const meshtastic_Config_DeviceConfig &cfg) override;
     void updatePositionConfig(const meshtastic_Config_PositionConfig &cfg) override;
     void updateLoRaConfig(const meshtastic_Config_LoRaConfig &cfg) override;
+    void updateNetworkConfig(const meshtastic_Config_NetworkConfig &cfg) override;
+    void updateBluetoothConfig(const meshtastic_Config_BluetoothConfig &cfg, uint32_t id = 0) override;
     void configCompleted(void) override;
 
     void packetReceived(const meshtastic_MeshPacket &p) override;
@@ -144,6 +146,7 @@ class TFieldView : public MeshtasticView
     // key input: the keyboard and the trackball go through the interface first
     static void readKeys(lv_indev_t *indev, lv_indev_data_t *data);
     static void readHardware(lv_indev_t *indev, lv_indev_data_t *data);
+    static void readTouch(lv_indev_t *indev, lv_indev_data_t *data);
     void wrapInput(lv_indev_t *indev);
     void pushKey(uint32_t key, bool pressed);
 
@@ -233,4 +236,19 @@ class TFieldView : public MeshtasticView
     lv_indev_t *keypad = nullptr;
     std::map<lv_indev_t *, lv_indev_read_cb_t> hwRead;
     std::map<lv_indev_t *, std::pair<uint32_t, bool>> hwState;
+    std::map<lv_indev_t *, lv_indev_read_cb_t> touchRead; // the touch screen: nothing while locked
+
+    // screen lock: while locked the screen goes off sooner
+    static constexpr uint16_t LOCKED_OFF_S = 10;
+
+    // connection with the Meshtastic app: the firmware's Bluetooth is on only in its "programming
+    // mode" (no packets to the screen), so T-Field shows the PIN until it goes back (a reboot)
+    meshtastic_Config_BluetoothConfig btCfg = meshtastic_Config_BluetoothConfig_init_default;
+    meshtastic_Config_NetworkConfig netCfg = meshtastic_Config_NetworkConfig_init_default;
+    bool hasNetCfg = false;
+    bool connectPending = false; // the radio is in programming mode but the interface is not up yet
+    void connectApp(void);
+    void leaveConnect(void);
+    void showConnect(bool rebooting);
+    std::string bleName(void) const;
 };

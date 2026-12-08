@@ -63,6 +63,12 @@ extern meshtastic_RTTTLConfig rtttlConfig __attribute__((weak));
 extern meshtastic_LocalModuleConfig moduleConfig __attribute__((weak));
 #endif
 
+// The name the Meshtastic app lists over Bluetooth ("EQ1_3f2a": short name and the end of the
+// MAC), as the firmware builds it. Weak, as above: a build without the firmware has none.
+#if !defined(ARCH_PORTDUINO)
+const char *getDeviceName() __attribute__((weak));
+#endif
+
 using namespace tfield;
 
 namespace
@@ -503,17 +509,40 @@ void TFieldView::init(IClientBase *client)
     for (lv_indev_t *in = lv_indev_get_next(nullptr); in; in = lv_indev_get_next(in))
         if (in != keypad && (lv_indev_get_type(in) == LV_INDEV_TYPE_KEYPAD || lv_indev_get_type(in) == LV_INDEV_TYPE_ENCODER))
             wrapInput(in);
+    // the touch screen: nothing while locked, so a touch does not wake it either (keys and
+    // the trackball do)
+    for (lv_indev_t *in = lv_indev_get_next(nullptr); in; in = lv_indev_get_next(in))
+        if (lv_indev_get_type(in) == LV_INDEV_TYPE_POINTER && lv_indev_get_read_cb(in) && !touchRead.count(in)) {
+            touchRead[in] = lv_indev_get_read_cb(in);
+            lv_indev_set_read_cb(in, readTouch);
+        }
     app->refresh_input_group();
 
     applySettings(true);
     uiStarted = true;
-    state = MeshtasticView::eBootScreenDone; // the controller may ask the radio for its configuration now
+    if (connectPending) // the radio came up with Bluetooth: the connection screen only
+        showConnect(false);
+    else
+        state = MeshtasticView::eBootScreenDone; // the controller may ask the radio for its configuration now
     publishStatus(true);
 }
 
 void TFieldView::connectHooks(void)
 {
     app->random_bytes = [](uint8_t *buf, size_t n) { fillRandom(buf, n); };
+
+    // screen lock: off after a few seconds while locked; the setting again once unlocked
+    app->on_lock = [this](bool locked) {
+        if (displaydriver)
+            displaydriver->setScreenTimeout(locked ? LOCKED_OFF_S : app->settings().screen_off_s);
+        if (!locked)
+            lv_display_trigger_activity(nullptr);
+    };
+#if !defined(ARCH_PORTDUINO)
+    // the Meshtastic app over Bluetooth (the T-Deck reboots into it and back)
+    app->on_connect_app = [this] { connectApp(); };
+    app->on_leave_connect = [this] { leaveConnect(); };
+#endif
 
 #ifndef CUSTOM_TOUCH_DRIVER
     if (displaydriver && displaydriver->hasTouch())
@@ -977,7 +1006,7 @@ void TFieldView::applySettings(bool preview)
     if (displaydriver) {
         if (displaydriver->hasLight())
             displaydriver->setBrightness((uint8_t)std::min(255, std::max(10, (int)s.brightness) * 255 / 100));
-        displaydriver->setScreenTimeout(s.screen_off_s);
+        displaydriver->setScreenTimeout(app->locked() ? LOCKED_OFF_S : s.screen_off_s);
     }
     kbdLightTries = keyboardLight(s.kbd_light) ? 0 : 10;
     if (preview)
@@ -1322,6 +1351,34 @@ void TFieldView::updateDeviceConfig(const meshtastic_Config_DeviceConfig &cfg)
         tzset();
     }
     publishStatus(true); // the clock in local time right away, not at the next minute
+}
+
+void TFieldView::updateNetworkConfig(const meshtastic_Config_NetworkConfig &cfg)
+{
+    netCfg = cfg;
+    hasNetCfg = true;
+}
+
+// With Bluetooth on, the firmware is in "programming mode": it sends only this (with our node
+// number) and no packets, until Bluetooth goes off again. T-Field shows the connection screen.
+void TFieldView::updateBluetoothConfig(const meshtastic_Config_BluetoothConfig &cfg, uint32_t id)
+{
+    btCfg = cfg;
+    if (!ownNode && id)
+        ownNode = id;
+    if (!cfg.enabled || configComplete || state == MeshtasticView::eWaitingForReboot)
+        return;
+    state = MeshtasticView::eProgrammingMode; // the controller stops asking for the configuration
+    if (!uiStarted) {
+        connectPending = true; // init() shows it
+        return;
+    }
+    if (cfg.mode != meshtastic_Config_BluetoothConfig_PairingMode_FIXED_PIN) {
+        // turned on by someone else with another pairing: the PIN would show nowhere here
+        connectApp();
+        return;
+    }
+    showConnect(false);
 }
 
 void TFieldView::updatePositionConfig(const meshtastic_Config_PositionConfig &cfg)
@@ -1729,8 +1786,55 @@ void TFieldView::publishTeam(void)
 
 void TFieldView::screenSaving(bool enabled)
 {
+    if (enabled && app && uiStarted && !app->connecting())
+        app->lock(); // the screen went off: it comes back locked
     if (!enabled)
         publishStatus(true);
+}
+
+// ---------------------------------------------------------- the Meshtastic app
+std::string TFieldView::bleName(void) const
+{
+#if !defined(ARCH_PORTDUINO)
+    if (getDeviceName)
+        return getDeviceName();
+#endif
+    return "";
+}
+
+void TFieldView::showConnect(bool rebooting)
+{
+    connectPending = false;
+    app->hide_splash();
+    app->show_connect(btCfg.fixed_pin, bleName(), rebooting);
+    if (displaydriver) // the PIN stays on the screen as set (no lock in this mode)
+        displaydriver->setScreenTimeout(app->settings().screen_off_s);
+}
+
+// Bluetooth on with a new PIN (six digits, at random), WiFi off (they do not work together on
+// the T-Deck): the firmware reboots into its programming mode.
+void TFieldView::connectApp(void)
+{
+    uint32_t r = 0;
+    fillRandom((uint8_t *)&r, sizeof(r));
+    commitQuietEdit(); // an open edit would hold the reboot back
+    if (hasNetCfg && netCfg.wifi_enabled) {
+        netCfg.wifi_enabled = false;
+        controller->sendConfig(meshtastic_Config_NetworkConfig{netCfg}, ownNode);
+    }
+    btCfg.enabled = true;
+    btCfg.mode = meshtastic_Config_BluetoothConfig_PairingMode_FIXED_PIN;
+    btCfg.fixed_pin = 100000 + r % 900000;
+    state = MeshtasticView::eWaitingForReboot;
+    showConnect(true);
+    controller->sendConfig(meshtastic_Config_BluetoothConfig{btCfg}, ownNode);
+}
+
+void TFieldView::leaveConnect(void)
+{
+    btCfg.enabled = false;
+    state = MeshtasticView::eWaitingForReboot;
+    controller->sendConfig(meshtastic_Config_BluetoothConfig{btCfg}, ownNode);
 }
 
 void TFieldView::task_handler(void)
@@ -1807,6 +1911,8 @@ void TFieldView::pushKey(uint32_t key, bool pressed)
         }
         if (app && app->handle_key(key)) {
             swallowed = key;
+            if (!app->locked()) // a key the interface used keeps the screen on too (locked: no)
+                lv_display_trigger_activity(lv_display_get_default());
             return;
         }
         swallowed = 0;
@@ -1840,14 +1946,19 @@ void TFieldView::readHardware(lv_indev_t *indev, lv_indev_data_t *data)
             v->pushKey(k, false);
         }
         if (raw.state == LV_INDEV_STATE_PRESSED && raw.key == LV_KEY_ENTER) {
-            if (!st.second)
+            if (!st.second) {
+                if (v->app)
+                    v->app->trackball_hold(true); // held for a second: lock or unlock
                 v->pushKey(LV_KEY_ENTER, true), st = {LV_KEY_ENTER, true};
+            }
         } else if (raw.state == LV_INDEV_STATE_PRESSED && (raw.key == LV_KEY_UP || raw.key == LV_KEY_DOWN)) {
             uint32_t k = raw.key == LV_KEY_DOWN ? LV_KEY_LEFT : LV_KEY_RIGHT; // the driver sends left as "down"
             v->pushKey(k, true);
             v->pushKey(k, false);
         } else if (st.second && st.first == LV_KEY_ENTER && raw.state == LV_INDEV_STATE_RELEASED) {
             v->pushKey(LV_KEY_ENTER, false);
+            if (v->app)
+                v->app->trackball_hold(false);
             st = {0, false};
         }
         data->enc_diff = 0;
@@ -1866,6 +1977,17 @@ void TFieldView::readHardware(lv_indev_t *indev, lv_indev_data_t *data)
     }
     data->state = LV_INDEV_STATE_RELEASED;
     data->key = 0;
+}
+
+// The touch screen: while locked a touch does nothing (nor wakes the screen).
+void TFieldView::readTouch(lv_indev_t *indev, lv_indev_data_t *data)
+{
+    TFieldView *v = gui;
+    auto it = v->touchRead.find(indev);
+    if (it != v->touchRead.end())
+        it->second(indev, data);
+    if (v->app && v->app->locked())
+        data->state = LV_INDEV_STATE_RELEASED;
 }
 
 // The keypad LVGL listens to: the keys the interface did not use.
