@@ -46,7 +46,7 @@ class ClearedChats
     bool clear(const std::string &chat, uint32_t now)
     {
         auto it = newest.find(chat);
-        uint32_t mark = std::max(it != newest.end() ? it->second : 0u, now ? now - 1 : 0u);
+        uint32_t mark = std::max<uint32_t>(it != newest.end() ? it->second : 0, now ? now - 1 : 0);
         passed.erase(chat);
         if (!mark)
             return false;
