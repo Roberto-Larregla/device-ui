@@ -5,7 +5,11 @@
 #include <cstring>
 #include <ctime>
 
-constexpr uint32_t messagePayloadSize = 233;
+// Room for the largest Meshtastic payload (233 bytes, meshtastic_Constants_DATA_PAYLOAD_LEN) and the
+// terminating zero. With 233 a full-size message was stored whole but refused when read back, and
+// everything after it in that log file was skipped: a "Delete" too, so deleted chats came back.
+// The file format does not change (the header holds the real length).
+constexpr uint32_t messagePayloadSize = 234;
 
 /**
  * @brief Header for storing message logs containing the actual size of the payload
@@ -42,7 +46,8 @@ class LogMessageEnv : public LogMessage
     LogMessageEnv(uint32_t _from, uint32_t _to, uint16_t _ch, time_t _time, MsgStatus _status, bool _trashFlag, uint32_t _len,
                   const uint8_t *msg)
     {
-        assert(_len < messagePayloadSize);
+        if (_len >= messagePayloadSize) // never more than a Meshtastic payload; cut rather than overflow
+            _len = messagePayloadSize - 1;
         _size = (uint16_t)_len;
         time = _time;
         from = _from;
@@ -53,6 +58,7 @@ class LogMessageEnv : public LogMessage
         reserved = 0;
         if (_len)
             memcpy(bytes, msg, _len);
+        bytes[_len] = 0;
     }
 
     size_t size(void) const override { return sizeof(LogMessageHeader) - 8 + _size; }

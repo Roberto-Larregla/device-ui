@@ -986,7 +986,12 @@ bool ViewController::packetReceived(const meshtastic_MeshPacket &p)
     case meshtastic_PortNum_DETECTION_SENSOR_APP:
     case meshtastic_PortNum_TEXT_MESSAGE_APP:
     case meshtastic_PortNum_RANGE_TEST_APP: {
-        ILOG_INFO("received text message '%s'", (const char *)p.decoded.payload.bytes);
+        // a full-size payload (233 bytes) has no room for the terminating zero in the packet
+        char text[meshtastic_Constants_DATA_PAYLOAD_LEN + 1];
+        const size_t textLen = std::min<size_t>(p.decoded.payload.size, meshtastic_Constants_DATA_PAYLOAD_LEN);
+        memcpy(text, p.decoded.payload.bytes, textLen);
+        text[textLen] = 0;
+        ILOG_INFO("received text message '%s'", text);
         if (!messagesRestored && log.count() > 0) {
             // houston we have a problem! Haven't finished restoring messages incrementally while new ones come in
             if (!configCompleted) {
@@ -1002,7 +1007,7 @@ bool ViewController::packetReceived(const meshtastic_MeshPacket &p)
             ILOG_WARN("ignoring message with invalid channel %d", (int)p.channel);
             break;
         }
-        view->newMessage(p.from, p.to, p.channel, (const char *)p.decoded.payload.bytes, time);
+        view->newMessage(p.from, p.to, p.channel, text, time);
         if (!messageLog.append(std::make_unique<LogMessageEnv>(p.from, p.to, p.channel, time, LogMessage::eDefault, false,
                                                                p.decoded.payload.size, p.decoded.payload.bytes)))
             ILOG_ERROR("Message log is shutting down; incoming message not persisted");

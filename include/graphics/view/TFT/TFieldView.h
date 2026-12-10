@@ -2,6 +2,7 @@
 
 #include "graphics/common/MeshtasticView.h"
 #include "graphics/common/ViewController.h"
+#include "graphics/view/TFT/ClearedChats.h"
 #include "tfield/settings.h"
 
 #include <map>
@@ -70,7 +71,6 @@ class TFieldView : public MeshtasticView
     void updateDeviceConfig(const meshtastic_Config_DeviceConfig &cfg) override;
     void updatePositionConfig(const meshtastic_Config_PositionConfig &cfg) override;
     void updateLoRaConfig(const meshtastic_Config_LoRaConfig &cfg) override;
-    void updateNetworkConfig(const meshtastic_Config_NetworkConfig &cfg) override;
     void updateBluetoothConfig(const meshtastic_Config_BluetoothConfig &cfg, uint32_t id = 0) override;
     void configCompleted(void) override;
 
@@ -241,14 +241,21 @@ class TFieldView : public MeshtasticView
     // screen lock: while locked the screen goes off sooner
     static constexpr uint16_t LOCKED_OFF_S = 10;
 
-    // connection with the Meshtastic app: the firmware's Bluetooth is on only in its "programming
-    // mode" (no packets to the screen), so T-Field shows the PIN until it goes back (a reboot)
+    // Bluetooth: the firmware's Bluetooth is on only in its "programming mode" (no packets to the
+    // screen); T-Field does not use it, so it turns it off (the T-Deck restarts)
     meshtastic_Config_BluetoothConfig btCfg = meshtastic_Config_BluetoothConfig_init_default;
-    meshtastic_Config_NetworkConfig netCfg = meshtastic_Config_NetworkConfig_init_default;
-    bool hasNetCfg = false;
-    bool connectPending = false; // the radio is in programming mode but the interface is not up yet
-    void connectApp(void);
-    void leaveConnect(void);
-    void showConnect(bool rebooting);
-    std::string bleName(void) const;
+    bool bluetoothPending = false; // the radio is in programming mode but the interface is not up yet
+    void bluetoothOff(void);
+
+    // deleted chats: also kept by T-Field itself, right away (ClearedChats.h)
+    ClearedChats cleared;
+    void markCleared(const std::string &key);
+
+    // why the T-Deck restarted, when nobody asked for it (shown in Settings › Node)
+    void checkRestart(void);
+    void expectReboot(void); // T-Field is about to restart it on purpose (LoRa, GPS, Bluetooth, name)
+    std::string restartWhy;
+    uint32_t restartEpoch = 0, restartCount = 0;
+    bool restartNeedsTime = false; // the clock was not set at startup: date it once it is
+    uint32_t expectRebootAt = 0;   // lv_tick when expectReboot() wrote its mark
 };

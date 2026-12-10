@@ -35,6 +35,7 @@
 #else
 #include "LittleFS.h"
 #include "esp_random.h"
+#include "esp_system.h" // esp_reset_reason()
 #endif
 #if defined(T_DECK) && !defined(ARCH_PORTDUINO)
 #include <Wire.h>
@@ -63,12 +64,6 @@ extern meshtastic_RTTTLConfig rtttlConfig __attribute__((weak));
 extern meshtastic_LocalModuleConfig moduleConfig __attribute__((weak));
 #endif
 
-// The name the Meshtastic app lists over Bluetooth ("EQ1_3f2a": short name and the end of the
-// MAC), as the firmware builds it. Weak, as above: a build without the firmware has none.
-#if !defined(ARCH_PORTDUINO)
-const char *getDeviceName() __attribute__((weak));
-#endif
-
 using namespace tfield;
 
 namespace
@@ -77,6 +72,9 @@ constexpr uint32_t BROADCAST = 0xffffffff;
 constexpr const char *SETTINGS_FILE = "/tfield/ajustes.txt";
 constexpr const char *QUICK_FILE = "/tfield/respuestas.txt";
 constexpr const char *GPS_FILE = "/tfield/gps.txt";
+constexpr const char *CLEARED_FILE = "/tfield/borrados.txt";        // "<chat> <utc>" per deleted chat
+constexpr const char *RESTART_FILE = "/tfield/reinicio.txt";        // "<utc> <count> <why>"
+constexpr const char *EXPECT_FILE = "/tfield/reinicio_esperado.txt"; // T-Field asked for the restart
 // private-channel invitation and "I joined" (T-Field UI to T-Field UI, end-to-end encrypted)
 constexpr uint8_t MAGIC[3] = {'T', 'F', '1'};
 constexpr uint8_t PKT_INVITE = 'I', PKT_JOINED = 'J';
@@ -476,6 +474,10 @@ void TFieldView::init(IClientBase *client)
     // a track recorded with a faster GPS that did not get to restore it (power loss)
     if (readFlash(GPS_FILE, text) && std::atoi(text.c_str()) > 0)
         savedGpsInterval = (uint32_t)std::atoi(text.c_str());
+    // chats deleted before: their older messages stay deleted when the log is loaded
+    if (readFlash(CLEARED_FILE, text))
+        cleared.load(text);
+    checkRestart();
 
     // SD card: tracks, waypoints and map tiles
     initPNGDecoder();
@@ -520,8 +522,8 @@ void TFieldView::init(IClientBase *client)
 
     applySettings(true);
     uiStarted = true;
-    if (connectPending) // the radio came up with Bluetooth: the connection screen only
-        showConnect(false);
+    if (bluetoothPending) // the radio came up with Bluetooth on: it goes off (and the T-Deck restarts)
+        bluetoothOff();
     else
         state = MeshtasticView::eBootScreenDone; // the controller may ask the radio for its configuration now
     publishStatus(true);
@@ -538,11 +540,6 @@ void TFieldView::connectHooks(void)
         if (!locked)
             lv_display_trigger_activity(nullptr);
     };
-#if !defined(ARCH_PORTDUINO)
-    // the Meshtastic app over Bluetooth (the T-Deck reboots into it and back)
-    app->on_connect_app = [this] { connectApp(); };
-    app->on_leave_connect = [this] { leaveConnect(); };
-#endif
 
 #ifndef CUSTOM_TOUCH_DRIVER
     if (displaydriver && displaydriver->hasTouch())
@@ -624,12 +621,18 @@ void TFieldView::connectHooks(void)
         // for this chat are skipped (the deletion itself is saved below)
         if (!messagesRestored)
             clearedWhileRestoring.insert(chatId);
-        if (chatId.rfind("node:", 0) == 0)
-            controller->removeTextMessages(ownNode, (uint32_t)std::strtoul(chatId.c_str() + 5, nullptr, 10), 0);
-        else {
+        // saved twice: in T-Field's own file, right now (the time of the newest message it had),
+        // and as a mark in the message log, which a separate task writes a moment later
+        if (chatId.rfind("node:", 0) == 0) {
+            uint32_t num = (uint32_t)std::strtoul(chatId.c_str() + 5, nullptr, 10);
+            markCleared(ClearedChats::key(ownNode, num, ownNode, 0));
+            controller->removeTextMessages(ownNode, num, 0);
+        } else {
             int ch = channelOfChat(chatId);
-            if (ch >= 0)
+            if (ch >= 0) {
+                markCleared(ClearedChats::key(ownNode, ownNode, BROADCAST, (uint8_t)ch));
                 controller->removeTextMessages(ownNode, UINT32_MAX, (uint8_t)ch);
+            }
         }
     };
 
@@ -774,6 +777,7 @@ void TFieldView::sendText(const std::string &chatId, const std::string &text, ui
     if (sosNode)
         sosText[id] = sosNode;
     std::string t = text.substr(0, std::min(text.size(), (size_t)meshtastic_Constants_DATA_PAYLOAD_LEN - 1));
+    cleared.note(ClearedChats::key(ownNode, ownNode, to, ch), nowUtc());
     controller->sendTextMessage(to, ch, hops, nowUtc() ? nowUtc() : (uint32_t)time(nullptr), id, pkc, t.c_str());
 }
 
@@ -805,12 +809,17 @@ void TFieldView::shareWaypoint(uint32_t to, uint8_t ch, bool pkc, const std::str
 // edit transaction that is not committed: no reboot and the change is live at once. The
 // firmware saves an edit transaction idle for 60 s, without rebooting, when the next admin
 // message arrives; saveQuietEdit() sends one.
+//
+// The firmware closes an idle transaction on its own when the next admin message comes 60 s or
+// more after the last change, and then applies that message outside of it: a position config
+// sent between 60 and 65 s after the previous one (before saveQuietEdit()) rebooted the T-Deck.
+// So every quiet write opens the transaction again: inside one, "begin" only keeps it open; after
+// the firmware closed it, it saves what it had (no reboot) and opens a new one for this change.
 void TFieldView::beginQuietEdit(void)
 {
-    if (!quietEditMs)
-        controller->sendAdminMessage(meshtastic_AdminMessage{.which_payload_variant = meshtastic_AdminMessage_begin_edit_settings_tag,
-                                                             .begin_edit_settings = true},
-                                     ownNode);
+    controller->sendAdminMessage(meshtastic_AdminMessage{.which_payload_variant = meshtastic_AdminMessage_begin_edit_settings_tag,
+                                                         .begin_edit_settings = true},
+                                 ownNode);
     quietEditMs = lv_tick_get() | 1;
 }
 
@@ -818,7 +827,6 @@ void TFieldView::sendQuietly(meshtastic_Config_PositionConfig &&c)
 {
     beginQuietEdit();
     controller->sendConfig(std::move(c), ownNode);
-    quietEditMs = lv_tick_get() | 1;
 }
 
 // Meshtastic 2.8 does not send the battery to the mesh unless asked to ("device telemetry"):
@@ -870,7 +878,7 @@ void TFieldView::applySound(bool force)
         controller->sendConfig(meshtastic_ModuleConfig_ExternalNotificationConfig{n}, ownNode);
     }
     auto mode = on ? meshtastic_Config_DeviceConfig_BuzzerMode_NOTIFICATIONS_ONLY : meshtastic_Config_DeviceConfig_BuzzerMode_DISABLED;
-    if (devCfg.buzzer_mode != mode) {
+    if (devCfg.buzzer_mode != mode) { // a device config reboots the T-Deck, except inside an edit
         devCfg.buzzer_mode = mode;
         meshtastic_Config_DeviceConfig c = devCfg;
         beginQuietEdit();
@@ -1017,6 +1025,7 @@ void TFieldView::applySettings(bool preview)
     if (!haveApplied)
         return;
     if (s.short_name != applied.short_name || s.long_name != applied.long_name) {
+        expectReboot(); // a new name restarts the T-Deck
         meshtastic_User u = ownUser;
         copyText(u.short_name, sizeof(u.short_name), s.short_name);
         copyText(u.long_name, sizeof(u.long_name), s.long_name);
@@ -1032,6 +1041,7 @@ void TFieldView::applySettings(bool preview)
         c.broadcast_smart_minimum_distance = s.pos_smart_m;
         posCfg = c;
         if (s.gps != applied.gps) { // turning the GPS on or off does need the reboot
+            expectReboot();
             commitQuietEdit();
             controller->sendConfig(std::move(c), ownNode);
         } else
@@ -1041,8 +1051,9 @@ void TFieldView::applySettings(bool preview)
         meshtastic_Config_DeviceConfig c = devCfg;
         copyText(c.tzdef, sizeof(c.tzdef), time_zones()[s.tz].code);
         devCfg = c;
-        setenv("TZ", c.tzdef, 1);
+        setenv("TZ", c.tzdef, 1); // the firmware runs in this same process: it is live already
         tzset();
+        beginQuietEdit(); // so no reboot (a device config reboots the T-Deck outside of an edit)
         controller->sendConfig(std::move(c), ownNode);
         publishStatus(true);
     }
@@ -1060,6 +1071,7 @@ void TFieldView::applySettings(bool preview)
         }
         c.hop_limit = std::min<uint32_t>(7, std::max<uint32_t>(1, s.hops));
         lora = c;
+        expectReboot();
         commitQuietEdit();
         controller->sendConfig(std::move(c), ownNode); // the radio restarts
     }
@@ -1353,14 +1365,9 @@ void TFieldView::updateDeviceConfig(const meshtastic_Config_DeviceConfig &cfg)
     publishStatus(true); // the clock in local time right away, not at the next minute
 }
 
-void TFieldView::updateNetworkConfig(const meshtastic_Config_NetworkConfig &cfg)
-{
-    netCfg = cfg;
-    hasNetCfg = true;
-}
-
 // With Bluetooth on, the firmware is in "programming mode": it sends only this (with our node
-// number) and no packets, until Bluetooth goes off again. T-Field shows the connection screen.
+// number) and no packets, until Bluetooth goes off again. T-Field does not use Bluetooth: it
+// turns it off (the T-Deck restarts) and shows why meanwhile.
 void TFieldView::updateBluetoothConfig(const meshtastic_Config_BluetoothConfig &cfg, uint32_t id)
 {
     btCfg = cfg;
@@ -1370,15 +1377,10 @@ void TFieldView::updateBluetoothConfig(const meshtastic_Config_BluetoothConfig &
         return;
     state = MeshtasticView::eProgrammingMode; // the controller stops asking for the configuration
     if (!uiStarted) {
-        connectPending = true; // init() shows it
+        bluetoothPending = true; // init() does it
         return;
     }
-    if (cfg.mode != meshtastic_Config_BluetoothConfig_PairingMode_FIXED_PIN) {
-        // turned on by someone else with another pairing: the PIN would show nowhere here
-        connectApp();
-        return;
-    }
-    showConnect(false);
+    bluetoothOff();
 }
 
 void TFieldView::updatePositionConfig(const meshtastic_Config_PositionConfig &cfg)
@@ -1482,6 +1484,7 @@ void TFieldView::newMessage(uint32_t from, uint32_t to, uint8_t ch, const char *
     m.time = localHHMM(m.epoch);
     if (m.mine)
         m.status = "Enviado";
+    cleared.note(ClearedChats::key(ownNode, from, to, ch), msgtime > 1600000000 ? msgtime : 0);
     app->add_message(chatFor(from, to, ch), m);
 }
 
@@ -1496,6 +1499,11 @@ void TFieldView::restoreMessage(const LogMessage &msg)
     }
     if (msg.status == LogMessage::eDeleted || msg._size == 0 || clearedWhileRestoring.count(chat))
         return;
+    std::string key = ClearedChats::key(ownNode, msg.from, msg.to, msg.ch);
+    uint32_t when = msg.time > 1600000000 ? (uint32_t)msg.time : 0;
+    if (cleared.deleted(key, when)) // deleted, even if the log lost its own mark
+        return;
+    cleared.note(key, when);
     Message m;
     m.mine = msg.from == ownNode;
     m.from = m.mine ? tr("T\xC3\xBA") : nodeName(msg.from);
@@ -1509,6 +1517,70 @@ void TFieldView::restoreMessage(const LogMessage &msg)
                    : msg.status == LogMessage::eNoResponse ? "Sin confirmar"
                                                           : "Enviado";
     app->add_message(chat, m);
+}
+
+// ------------------------------------------------------------- deleted chats
+void TFieldView::markCleared(const std::string &key)
+{
+    if (cleared.clear(key, nowUtc()))
+        writeFlash(CLEARED_FILE, cleared.text());
+}
+
+// -------------------------------------------------- why the T-Deck restarted
+// Shown in Settings › Node when it restarted without anyone asking (a fault, the watchdog, the
+// voltage, Meshtastic): it says what happened when the T-Deck "turns off by itself".
+void TFieldView::checkRestart(void)
+{
+    std::string text;
+    if (readFlash(RESTART_FILE, text)) { // "<utc> <count> <why>"
+        char *end = nullptr;
+        restartEpoch = (uint32_t)std::strtoul(text.c_str(), &end, 10);
+        restartCount = (uint32_t)std::strtoul(end, &end, 10);
+        while (end && *end == ' ')
+            end++;
+        restartWhy = end ? std::string(end, std::strcspn(end, "\n")) : "";
+    }
+#if !defined(ARCH_PORTDUINO)
+    bool expected = persistentFS.exists(EXPECT_FILE);
+    if (expected)
+        persistentFS.remove(EXPECT_FILE);
+    const char *why = nullptr;
+    switch (esp_reset_reason()) {
+    case ESP_RST_PANIC:
+        why = "falla del programa";
+        break;
+    case ESP_RST_INT_WDT:
+    case ESP_RST_TASK_WDT:
+    case ESP_RST_WDT:
+        why = "se trab\xC3\xB3 (watchdog)";
+        break;
+    case ESP_RST_BROWNOUT:
+        why = "ca\xC3\xAD" "da de voltaje";
+        break;
+    case ESP_RST_DEEPSLEEP: // Meshtastic sleeps it with the battery almost empty
+        why = "bater\xC3\xAD" "a agotada";
+        break;
+    case ESP_RST_SW: // a restart T-Field did not ask for (a configuration, a crash it caught)
+        if (!expected)
+            why = "Meshtastic la reinici\xC3\xB3";
+        break;
+    default: // switched on, flashed, reset button: nothing to tell
+        break;
+    }
+    if (why) {
+        restartWhy = why;
+        restartCount++;
+        restartEpoch = 0;
+        restartNeedsTime = true; // dated once the clock is set (task_handler)
+        writeFlash(RESTART_FILE, "0 " + std::to_string(restartCount) + " " + restartWhy + "\n");
+    }
+#endif
+}
+
+void TFieldView::expectReboot(void)
+{
+    writeFlash(EXPECT_FILE, "1");
+    expectRebootAt = lv_tick_get() | 1;
 }
 
 // The controller reports the routing answer here before textMessageStatus(): keep why it failed
@@ -1719,6 +1791,9 @@ void TFieldView::publishStatus(bool force)
     s.node_id = ownNode ? id : "";
     s.hw = hwName;
     s.firmware = fwVersion;
+    s.restart_why = restartWhy;
+    s.restart_epoch = restartEpoch;
+    s.restart_count = restartCount;
     if (now && havePos) {
         DaylightInfo d = daylight_info(now, tzOffsetMin(t), ownLat, ownLon);
         if (d.valid) {
@@ -1786,55 +1861,22 @@ void TFieldView::publishTeam(void)
 
 void TFieldView::screenSaving(bool enabled)
 {
-    if (enabled && app && uiStarted && !app->connecting())
+    if (enabled && app && uiStarted && !app->bluetooth_off_shown())
         app->lock(); // the screen went off: it comes back locked
     if (!enabled)
         publishStatus(true);
 }
 
-// ---------------------------------------------------------- the Meshtastic app
-std::string TFieldView::bleName(void) const
+// ---------------------------------------------------------------- Bluetooth
+void TFieldView::bluetoothOff(void)
 {
-#if !defined(ARCH_PORTDUINO)
-    if (getDeviceName)
-        return getDeviceName();
-#endif
-    return "";
-}
-
-void TFieldView::showConnect(bool rebooting)
-{
-    connectPending = false;
+    bluetoothPending = false;
     app->hide_splash();
-    app->show_connect(btCfg.fixed_pin, bleName(), rebooting);
-    if (displaydriver) // the PIN stays on the screen as set (no lock in this mode)
-        displaydriver->setScreenTimeout(app->settings().screen_off_s);
-}
-
-// Bluetooth on with a new PIN (six digits, at random), WiFi off (they do not work together on
-// the T-Deck): the firmware reboots into its programming mode.
-void TFieldView::connectApp(void)
-{
-    uint32_t r = 0;
-    fillRandom((uint8_t *)&r, sizeof(r));
-    commitQuietEdit(); // an open edit would hold the reboot back
-    if (hasNetCfg && netCfg.wifi_enabled) {
-        netCfg.wifi_enabled = false;
-        controller->sendConfig(meshtastic_Config_NetworkConfig{netCfg}, ownNode);
-    }
-    btCfg.enabled = true;
-    btCfg.mode = meshtastic_Config_BluetoothConfig_PairingMode_FIXED_PIN;
-    btCfg.fixed_pin = 100000 + r % 900000;
-    state = MeshtasticView::eWaitingForReboot;
-    showConnect(true);
-    controller->sendConfig(meshtastic_Config_BluetoothConfig{btCfg}, ownNode);
-}
-
-void TFieldView::leaveConnect(void)
-{
+    app->show_bluetooth_off();
     btCfg.enabled = false;
     state = MeshtasticView::eWaitingForReboot;
-    controller->sendConfig(meshtastic_Config_BluetoothConfig{btCfg}, ownNode);
+    expectReboot();
+    controller->sendConfig(meshtastic_Config_BluetoothConfig{btCfg}, ownNode); // the firmware restarts
 }
 
 void TFieldView::task_handler(void)
@@ -1873,6 +1915,16 @@ void TFieldView::task_handler(void)
                 s.late = true;
                 app->set_message_status(s.msgId, "Sin confirmar");
             }
+        }
+        if (restartNeedsTime && nowUtc()) { // the restart, dated: now minus the time since it
+            restartNeedsTime = false;
+            restartEpoch = nowUtc() - std::min<uint32_t>(nowUtc(), ms / 1000);
+            writeFlash(RESTART_FILE, std::to_string(restartEpoch) + " " + std::to_string(restartCount) + " " + restartWhy + "\n");
+            publishStatus(true);
+        }
+        if (expectRebootAt && ms - expectRebootAt > 120000) { // it did not restart after all
+            expectRebootAt = 0;
+            persistentFS.remove(EXPECT_FILE);
         }
         if (kbdLightTries && keyboardLight(app->settings().kbd_light))
             kbdLightTries = 0;
