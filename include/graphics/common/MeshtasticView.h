@@ -87,6 +87,11 @@ class MeshtasticView : public DeviceGUI
     virtual void updateNode(uint32_t nodeNum, uint8_t channel, const meshtastic_User &cfg);
     virtual void updatePosition(uint32_t nodeNum, int32_t lat, int32_t lon, int32_t alt, uint32_t sats, uint32_t precision);
     virtual void updateMetrics(uint32_t nodeNum, const meshtastic_DeviceMetrics &metrics);
+    // when the metrics just given were received (UTC; the radio also replays stored telemetry,
+    // so the arrival at the interface is not when it was heard)
+    virtual void metricsReceivedAt(uint32_t nodeNum, uint32_t rxTime) {}
+    // the same for a position just given
+    virtual void positionReceivedAt(uint32_t nodeNum, uint32_t rxTime) {}
     virtual void updateEnvironmentMetrics(uint32_t nodeNum, const meshtastic_EnvironmentMetrics &metrics) {}
     virtual void updateAirQualityMetrics(uint32_t nodeNum, const meshtastic_AirQualityMetrics &metrics) {}
     virtual void updatePowerMetrics(uint32_t nodeNum, const meshtastic_PowerMetrics &metrics) {}

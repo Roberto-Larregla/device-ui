@@ -1327,6 +1327,36 @@ void TFieldView::updatePosition(uint32_t nodeNum, int32_t lat, int32_t lon, int3
     teamDirty = true;
 }
 
+// The radio replays the telemetry it kept when the interface connects: a battery heard hours
+// ago arrives now. Its age comes from when the radio heard it.
+void TFieldView::metricsReceivedAt(uint32_t nodeNum, uint32_t rxTime)
+{
+    auto it = nodeDb.find(nodeNum);
+    if (it == nodeDb.end() || !it->second.batteryAt)
+        return;
+    uint32_t now = nowUtc();
+    if (rxTime < 1600000000 || !now || rxTime >= now)
+        return; // no clock to compare: as it arrived
+    uint32_t age = now - rxTime;
+    if (age > 7 * 24 * 3600) {
+        it->second.batteryAt = 0; // a week or more: just "old"
+        return;
+    }
+    it->second.batteryAt = (lv_tick_get() - age * 1000) | 1;
+    teamDirty = true;
+}
+
+// Also for positions (replayed too): how old it is counts from when the radio heard it
+void TFieldView::positionReceivedAt(uint32_t nodeNum, uint32_t rxTime)
+{
+    auto it = nodeDb.find(nodeNum);
+    uint32_t now = nowUtc();
+    if (nodeNum == ownNode || it == nodeDb.end() || !it->second.hasPos || rxTime < 1600000000 || !now || rxTime >= now)
+        return;
+    it->second.posTime = rxTime;
+    teamDirty = true;
+}
+
 void TFieldView::updateMetrics(uint32_t nodeNum, const meshtastic_DeviceMetrics &m)
 {
     Node &n = nodeDb[nodeNum];

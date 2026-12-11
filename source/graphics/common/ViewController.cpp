@@ -1066,10 +1066,12 @@ bool ViewController::packetReceived(const meshtastic_MeshPacket &p)
                 // the answer to our request carries the position: keep it too
                 view->updatePosition(p.from, position.latitude_i, position.longitude_i, position.altitude, position.sats_in_view,
                                      position.precision_bits);
+                view->positionReceivedAt(p.from, p.rx_time);
                 view->handlePositionResponse(p.from, p.decoded.request_id, p.rx_rssi, p.rx_snr, p.hop_limit == p.hop_start);
             } else {
                 view->updatePosition(p.from, position.latitude_i, position.longitude_i, position.altitude, position.sats_in_view,
                                      position.precision_bits);
+                view->positionReceivedAt(p.from, p.rx_time);
             }
             view->updateTime(position.time);
         } else {
@@ -1094,6 +1096,7 @@ bool ViewController::packetReceived(const meshtastic_MeshPacket &p)
             switch (telemetry.which_variant) {
             case meshtastic_Telemetry_device_metrics_tag: {
                 view->updateMetrics(p.from, telemetry.variant.device_metrics);
+                view->metricsReceivedAt(p.from, p.rx_time);
                 break;
             }
             case meshtastic_Telemetry_environment_metrics_tag: {
