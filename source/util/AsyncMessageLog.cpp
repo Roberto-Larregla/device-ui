@@ -61,12 +61,20 @@ bool AsyncMessageLog::start()
     running = true;
     exited = false;
 #ifdef ARDUINO_ARCH_ESP32
-    if (xTaskCreate(workerTask, "messageLog", 4096, this, 1, nullptr) != pdPASS) {
-        running = false;
-        exited = true;
-        ILOG_ERROR("Cannot start message log worker");
-        return false;
-    }
+    // Its stack is reserved from the start: created from the heap, right after restoring a full
+    // log, it found no internal RAM left and messages and deletions were no longer saved.
+    static StackType_t stack[4096];
+    static StaticTask_t task;
+    static bool used = false;
+    if (used || xTaskCreateStatic(workerTask, "messageLog", sizeof(stack), this, 1, stack, &task) == nullptr) {
+        if (used || xTaskCreate(workerTask, "messageLog", 4096, this, 1, nullptr) != pdPASS) {
+            running = false;
+            exited = true;
+            ILOG_ERROR("Cannot start message log worker");
+            return false;
+        }
+    } else
+        used = true;
 #else
     worker = std::thread(&AsyncMessageLog::workerLoop, this);
 #endif

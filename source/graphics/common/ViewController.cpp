@@ -67,10 +67,11 @@ void ViewController::runOnce(void)
 
         if (configCompleted && !messagesRestored)
             restoreTextMessages();
-        else {
-            if (myNodeNum == 0 || view->getState() != MeshtasticView::eProgrammingMode)
-                receive();
-        }
+        // packets keep being taken while the log is restored: left in the queue they piled up in
+        // internal RAM (a full log takes seconds), until not even a task could be started.
+        // Text messages wait until the restore is done (see packetReceived).
+        if (myNodeNum == 0 || view->getState() != MeshtasticView::eProgrammingMode)
+            receive();
 
         // executed every 10s:
         time_t curtime;
@@ -682,25 +683,41 @@ void ViewController::restoreTextMessages(void)
 {
     static uint32_t msgCounter = 0;
     static uint32_t msgTotalSize = 0;
-    LogMessageEnv msg;
 
-    if (log.readNext(msg)) {
+    // Several per call, for up to ~25 ms: one per call (a screen refresh each) made a full log
+    // take 7-9 s.
+    const uint32_t start = millis();
+    bool more;
+    do {
+        LogMessageEnv msg;
+        more = log.readNext(msg);
+        if (!more)
+            break;
         if (msg.ch >= c_max_channels) {
             ILOG_WARN("skipping stored message with invalid channel %d", (int)msg.ch);
-            return;
+            continue;
         }
         msgCounter++;
         msgTotalSize += msg.size();
         view->restoreMessage(msg);
-        view->notifyRestoreMessages(msgTotalSize * 100 / log.size());
-    } else {
-        ILOG_INFO("restoring %d messages completed in %dms.", msgCounter, millis() - restoreTimer);
-        msgCounter = 0;
-        msgTotalSize = 0;
-        messagesRestored = true;
-        messageLog.start();
-        view->notifyMessagesRestored();
+    } while (millis() - start < 25);
+
+    if (more) {
+        view->notifyRestoreMessages(msgTotalSize * 100 / std::max<uint32_t>(log.size(), 1));
+        return;
     }
+    ILOG_INFO("restoring %d messages completed in %dms.", msgCounter, millis() - restoreTimer);
+    msgCounter = 0;
+    msgTotalSize = 0;
+    messagesRestored = true;
+    if (!messageLog.start())
+        ILOG_ERROR("message log worker not started: new messages are not saved");
+    view->notifyMessagesRestored();
+    // the texts that arrived meanwhile, after the restored ones
+    std::vector<meshtastic_MeshPacket> waiting;
+    waiting.swap(waitingTexts);
+    for (const auto &p : waiting)
+        packetReceived(p);
 }
 
 /**
@@ -965,6 +982,16 @@ bool ViewController::handleFromRadio(const meshtastic_FromRadio &from)
 
 bool ViewController::packetReceived(const meshtastic_MeshPacket &p)
 {
+    // a text arriving while the log is restored waits: it goes after the older ones
+    if (configCompleted && !messagesRestored &&
+        (p.decoded.portnum == meshtastic_PortNum_TEXT_MESSAGE_APP || p.decoded.portnum == meshtastic_PortNum_ALERT_APP ||
+         p.decoded.portnum == meshtastic_PortNum_DETECTION_SENSOR_APP || p.decoded.portnum == meshtastic_PortNum_RANGE_TEST_APP)) {
+        if (waitingTexts.size() < 32)
+            waitingTexts.push_back(p);
+        else
+            ILOG_WARN("too many texts while restoring the log: dropped one");
+        return true;
+    }
     ILOG_DEBUG("received packet from 0x%08x to=0x%08x id=0x%08x ch=%u port=%u payload=%u hop=%u/%u", p.from, p.to, p.id,
                p.channel, p.decoded.portnum, (unsigned)p.decoded.payload.size, p.hop_limit, p.hop_start);
     if (p.channel >= c_max_channels) {

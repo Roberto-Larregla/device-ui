@@ -1,5 +1,7 @@
 #pragma once
 
+#include <vector>
+
 #include "comms/IClientBase.h"
 #include "util/AsyncMessageLog.h"
 #include "util/LogRotate.h"
@@ -121,5 +123,6 @@ class ViewController
     bool setupDone;             // true if ui config has been loaded and screens are setup in the view
     bool configCompleted;       // true if all data from node has been received
     bool messagesRestored;      // true if log messages have been restored
+    std::vector<meshtastic_MeshPacket> waitingTexts; // texts received while the log is restored
     bool requestConfigRequired; // true if config needs to be reloaded from the node
 };
