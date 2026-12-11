@@ -713,7 +713,9 @@ void TFieldView::connectHooks(void)
         auto f = storage->open(path.c_str(), mode);
         if (!f)
             return false;
-        return content.empty() || f->write(content.data(), (uint32_t)content.size()) == (int32_t)content.size();
+        if (!content.empty() && f->write(content.data(), (uint32_t)content.size()) != (int32_t)content.size())
+            return false;
+        return f->sync(); // a small write stays in the buffer: without the card it fails only here
     };
     app->on_save_file = [writeSd](const std::string &path, const std::string &content) {
         return writeSd(path, content, OpenMode::Write);

@@ -58,6 +58,13 @@ class FatFsFile : public IFile
         return fil ? (uint64_t)f_size(fil) : 0;
     }
 
+    bool sync(void) override
+    {
+        ISpiLock::Guard bus;
+        std::lock_guard<std::mutex> io(owner.ioLock);
+        return fil && f_sync(fil) == FR_OK;
+    }
+
     // caller holds ioLock
     void close(void)
     {

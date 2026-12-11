@@ -29,6 +29,9 @@ class IFile
     virtual int32_t write(const void *buf, uint32_t len) = 0;
     virtual bool seek(uint64_t pos) = 0;
     virtual uint64_t size(void) = 0;
+    // writes what is still buffered to the card: false if it could not (the card was pulled).
+    // A small write only fills the buffer, so this is where a missing card shows up.
+    virtual bool sync(void) { return true; }
 
     bool readAt(uint64_t pos, void *buf, uint32_t len) { return seek(pos) && read(buf, len) == (int32_t)len; }
     // reads up to (excluding) the next '\n'; false at end of file

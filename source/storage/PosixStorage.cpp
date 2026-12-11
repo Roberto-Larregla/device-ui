@@ -32,6 +32,8 @@ class PosixFile : public IFile
 
     bool seek(uint64_t pos) override { return fseeko(f, (off_t)pos, SEEK_SET) == 0; }
 
+    bool sync(void) override { return fflush(f) == 0; }
+
     uint64_t size(void) override
     {
         struct stat st;
