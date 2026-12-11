@@ -70,6 +70,7 @@ namespace
 {
 constexpr uint32_t BROADCAST = 0xffffffff;
 constexpr const char *SETTINGS_FILE = "/tfield/ajustes.txt";
+constexpr const char *OPEN_EDIT_FILE = "/tfield/ajuste_sin_guardar.txt"; // a quiet edit Meshtastic has not saved yet
 constexpr const char *QUICK_FILE = "/tfield/respuestas.txt";
 constexpr const char *GPS_FILE = "/tfield/gps.txt";
 constexpr const char *CLEARED_FILE = "/tfield/borrados.txt";        // "<chat> <utc>" per deleted chat
@@ -814,8 +815,14 @@ void TFieldView::shareWaypoint(uint32_t to, uint8_t ch, bool pkc, const std::str
 // sent between 60 and 65 s after the previous one (before saveQuietEdit()) rebooted the T-Deck.
 // So every quiet write opens the transaction again: inside one, "begin" only keeps it open; after
 // the firmware closed it, it saves what it had (no reboot) and opens a new one for this change.
+//
+// Until the firmware saves it, a quiet change lives only in its memory: switched off within that
+// minute, the T-Deck came back with the setting as it was. T-Field's own file has the change
+// already, and a mark says it was not saved there yet: at the next start it is sent again.
 void TFieldView::beginQuietEdit(void)
 {
+    if (!quietEditMs)
+        writeFlash(OPEN_EDIT_FILE, "1");
     controller->sendAdminMessage(meshtastic_AdminMessage{.which_payload_variant = meshtastic_AdminMessage_begin_edit_settings_tag,
                                                          .begin_edit_settings = true},
                                  ownNode);
@@ -950,6 +957,7 @@ void TFieldView::commitQuietEdit(void)
                                                          .commit_edit_settings = true},
                                  ownNode);
     quietEditMs = 0;
+    persistentFS.remove(OPEN_EDIT_FILE); // saved now (and the reboot follows)
 }
 
 void TFieldView::saveQuietEdit(void)
@@ -960,6 +968,7 @@ void TFieldView::saveQuietEdit(void)
         controller->sendAdminMessage(meshtastic_AdminMessage{.which_payload_variant = meshtastic_AdminMessage_get_config_request_tag,
                                                              .get_config_request = meshtastic_AdminMessage_ConfigType_POSITION_CONFIG},
                                      ownNode);
+        persistentFS.remove(OPEN_EDIT_FILE);
     }
 }
 
@@ -1082,7 +1091,8 @@ void TFieldView::applySettings(bool preview)
 // The radio is the authority for its own settings: names, GPS, time zone and LoRa.
 void TFieldView::mergeFirmwareSettings(void)
 {
-    Settings s = app->settings();
+    const Settings mine = app->settings(); // what this interface chose last (also in its own file)
+    Settings s = mine;
     if (hasOwnUser) {
         if (ownUser.short_name[0])
             s.short_name = ownUser.short_name;
@@ -1129,9 +1139,32 @@ void TFieldView::mergeFirmwareSettings(void)
         if (lora.hop_limit)
             s.hops = (uint8_t)lora.hop_limit;
     }
+    const Settings radio = s;
+    // A quiet change the T-Deck was switched off with (see beginQuietEdit): T-Field's choice
+    // stands and goes to the radio again, once, at startup
+    bool resend = false;
+    if (!editRestored && configComplete && hasPosCfg) {
+        editRestored = true;
+        if (persistentFS.exists(OPEN_EDIT_FILE)) {
+            persistentFS.remove(OPEN_EDIT_FILE);
+            s.pos_every_s = mine.pos_every_s;
+            s.pos_smart = mine.pos_smart;
+            s.pos_smart_m = mine.pos_smart_m;
+            if (hasDevCfg)
+                s.tz = mine.tz;
+            if (hasNotifCfg && hasDevCfg)
+                s.sound = mine.sound;
+            resend = true;
+        }
+    }
     app->set_settings(s);
-    applied = s;
+    saveSettings(); // T-Field's file follows the radio: at the next start it is the choice to restore
+    applied = radio;
     haveApplied = hasOwnUser || hasPosCfg || hasDevCfg || hasLora;
+    if (resend) {
+        ILOG_INFO("T-Field: a setting not saved before switching off goes to the radio again");
+        applySettings(false);
+    }
 }
 
 // ------------------------------------------------------------- startup states

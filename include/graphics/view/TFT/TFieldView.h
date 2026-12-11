@@ -210,6 +210,7 @@ class TFieldView : public MeshtasticView
     int8_t ownBattery = -1;
     uint32_t savedGpsInterval = 0; // while recording a track
     uint8_t kbdLightTries = 0;     // keyboard backlight not applied yet: tries left (one a second)
+    bool editRestored = false;     // the unsaved quiet change, if any, was sent again at startup
     uint32_t quietEditMs = 0;      // lv_tick of the last config sent in the open (uncommitted) edit
     // the stock UI's configuration as stored by the firmware: only its touch calibration is used
     meshtastic_DeviceUIConfig uiCfg{};
