@@ -121,6 +121,7 @@ class TFieldView : public MeshtasticView
     void sendQuietly(meshtastic_Config_PositionConfig &&c);
     void beginQuietEdit(void);
     void shareBattery(void);
+    bool sosBellAllowed(void) const;
     void applySound(bool force);
     void fixChannels(void);
     meshtastic_Channel teamChannel(int index, const std::string &name, const tfield::ChannelKey &key) const;

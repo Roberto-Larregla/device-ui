@@ -566,8 +566,10 @@ void TFieldView::connectHooks(void)
         sendText(chatId, text, app->last_sent_id(), 0);
     };
 
-    app->on_sos = [this](bool, const std::string &text, const std::vector<std::string> &chatIds,
+    app->on_sos = [this](bool active, const std::string &sosText, const std::vector<std::string> &chatIds,
                          const std::vector<uint32_t> &direct) {
+        // the bell (\a): the receivers' notification module rings for it even with the sound off
+        std::string text = active ? sosText + "\a" : sosText;
         for (auto &id : chatIds)
             sendText(id, text, 0, 0);
         for (uint32_t num : direct)
@@ -860,6 +862,12 @@ void TFieldView::shareBattery(void)
     controller->sendConfig(std::move(c), ownNode);
 }
 
+// A received SOS rings even with the sound off (the test build's quiet mode keeps it silent)
+bool TFieldView::sosBellAllowed(void) const
+{
+    return true;
+}
+
 // Sound of incoming messages: the external notification module plays the ringtone through the
 // speaker. "All" and "direct only" leave out the system beeps (Meshtastic's start melody);
 // "direct only" mutes the channels (a direct message is never muted by a channel).
@@ -869,10 +877,11 @@ void TFieldView::applySound(bool force)
         return;
     const Settings &s = app->settings();
     bool on = s.sound != SOUND_NONE;
+    // a received SOS carries the bell: it always rings, also with the sound on "nothing"
+    bool bell = sosBellAllowed();
     meshtastic_ModuleConfig_ExternalNotificationConfig n = notifCfg;
-    if (on) {
+    if (on || bell) {
         n.enabled = true;
-        n.alert_message_buzzer = true;
         n.nag_timeout = 0;
 #ifdef USE_I2S_BUZZER
         n.use_i2s_as_buzzer = true;
@@ -880,17 +889,19 @@ void TFieldView::applySound(bool force)
 #else
         n.use_pwm = true;
 #endif
-    } else {
-        n.alert_message_buzzer = false;
     }
+    n.alert_message_buzzer = on;
+    n.alert_bell_buzzer = bell;
     if (force || n.enabled != notifCfg.enabled || n.alert_message_buzzer != notifCfg.alert_message_buzzer ||
-        n.nag_timeout != notifCfg.nag_timeout || n.use_i2s_as_buzzer != notifCfg.use_i2s_as_buzzer ||
-        n.use_pwm != notifCfg.use_pwm) {
+        n.alert_bell_buzzer != notifCfg.alert_bell_buzzer || n.nag_timeout != notifCfg.nag_timeout ||
+        n.use_i2s_as_buzzer != notifCfg.use_i2s_as_buzzer || n.use_pwm != notifCfg.use_pwm) {
         notifCfg = n;
         beginQuietEdit();
         controller->sendConfig(meshtastic_ModuleConfig_ExternalNotificationConfig{n}, ownNode);
     }
-    auto mode = on ? meshtastic_Config_DeviceConfig_BuzzerMode_NOTIFICATIONS_ONLY : meshtastic_Config_DeviceConfig_BuzzerMode_DISABLED;
+    // notifications only (no system beeps); off entirely only when nothing may ring
+    auto mode = on || bell ? meshtastic_Config_DeviceConfig_BuzzerMode_NOTIFICATIONS_ONLY
+                           : meshtastic_Config_DeviceConfig_BuzzerMode_DISABLED;
     if (devCfg.buzzer_mode != mode) { // a device config reboots the T-Deck, except inside an edit
         devCfg.buzzer_mode = mode;
         meshtastic_Config_DeviceConfig c = devCfg;
@@ -1528,7 +1539,12 @@ void TFieldView::newMessage(uint32_t from, uint32_t to, uint8_t ch, const char *
     if (m.mine)
         m.status = "Enviado";
     cleared.note(ClearedChats::key(ownNode, from, to, ch), msgtime > 1600000000 ? msgtime : 0);
-    app->add_message(chatFor(from, to, ch), m);
+    std::string chat = chatFor(from, to, ch);
+    app->add_message(chat, m);
+    // someone else's SOS: a red strip until seen, and the screen comes on (the bell in the
+    // text rings through the notification module, whatever the sound setting)
+    if (!restore && !m.mine && app->incoming_text(from, chat, m.text))
+        lv_display_trigger_activity(lv_display_get_default());
 }
 
 void TFieldView::restoreMessage(const LogMessage &msg)
