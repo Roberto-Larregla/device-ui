@@ -20,6 +20,8 @@ class EncoderInputDriver : public InputDriver
     enum EncoderActionType { TB_ACTION_NONE, TB_ACTION_PRESSED, TB_ACTION_UP, TB_ACTION_DOWN, TB_ACTION_LEFT, TB_ACTION_RIGHT };
 
     static volatile EncoderActionType action;
+    // trackball (type 3): pulses counted by the interrupts, turned into steps when read
+    static volatile uint16_t pulsesUp, pulsesDown, pulsesLeft, pulsesRight;
 
     static void encoder_read(lv_indev_t *indev, lv_indev_data_t *data);
 };
