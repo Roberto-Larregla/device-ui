@@ -273,6 +273,7 @@ template <class LGFX> void LGFXDriver<LGFX>::task_handler(void)
 // which is the coarse hold that starves the radio.
 template <class LGFX> void LGFXDriver<LGFX>::display_flush(lv_display_t *disp, const lv_area_t *area, uint8_t *px_map)
 {
+    BlackBox::ui(BlackBox::UI_FLUSH);
     uint32_t w = lv_area_get_width(area);
     uint32_t h = lv_area_get_height(area);
     static_cast<LGFXDriver *>(lv_display_get_driver_data(disp))->flush(disp, area, px_map);
@@ -285,6 +286,7 @@ template <class LGFX> void LGFXDriver<LGFX>::display_flush(lv_display_t *disp, c
     }
 
     lv_display_flush_ready(disp);
+    BlackBox::ui(BlackBox::UI_LVGL);
 }
 #elif defined(USE_DOUBLE_BUFFER)
 // DMA flush, panel owning its SPI host.
@@ -294,16 +296,19 @@ template <class LGFX> void LGFXDriver<LGFX>::display_flush(lv_display_t *disp, c
 // its address window, and endWrite() collects the final one.
 template <class LGFX> void LGFXDriver<LGFX>::display_flush(lv_display_t *disp, const lv_area_t *area, uint8_t *px_map)
 {
+    BlackBox::ui(BlackBox::UI_FLUSH);
     uint32_t w = lv_area_get_width(area);
     uint32_t h = lv_area_get_height(area);
     lgfx->setAddrWindow(area->x1, area->y1, w, h);
     lgfx->pushPixelsDMA((uint16_t *)px_map, w * h);
     static_cast<LGFXDriver *>(lv_display_get_driver_data(disp))->flush(disp, area, px_map);
     lv_display_flush_ready(disp);
+    BlackBox::ui(BlackBox::UI_LVGL);
 }
 #elif defined(USE_FULL_DOUBLE_BUFFER)
 template <class LGFX> void LGFXDriver<LGFX>::display_flush(lv_display_t *disp, const lv_area_t *area, uint8_t *px_map)
 {
+    BlackBox::ui(BlackBox::UI_FLUSH);
     auto driver = static_cast<LGFXDriver *>(lv_display_get_driver_data(disp));
     driver->flush(disp, area, px_map);
     if (!driver->flushAreaValid) {
@@ -340,6 +345,7 @@ template <class LGFX> void LGFXDriver<LGFX>::display_flush_wait(lv_display_t *)
 // Display flushing not using DMA */
 template <class LGFX> void LGFXDriver<LGFX>::display_flush(lv_display_t *disp, const lv_area_t *area, uint8_t *px_map)
 {
+    BlackBox::ui(BlackBox::UI_FLUSH);
     uint32_t w = lv_area_get_width(area);
     uint32_t h = lv_area_get_height(area);
     static_cast<LGFXDriver *>(lv_display_get_driver_data(disp))->flush(disp, area, px_map);
@@ -348,6 +354,7 @@ template <class LGFX> void LGFXDriver<LGFX>::display_flush(lv_display_t *disp, c
         lgfx->pushImage(area->x1, area->y1, w, h, (uint16_t *)px_map);
     }
     lv_display_flush_ready(disp);
+    BlackBox::ui(BlackBox::UI_LVGL);
 }
 #endif
 

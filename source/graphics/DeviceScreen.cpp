@@ -1,4 +1,5 @@
 #include "graphics/DeviceScreen.h"
+#include "util/BlackBox.h"
 #include "Arduino.h"
 #include "graphics/common/ViewFactory.h"
 #include "graphics/driver/DisplayDriver.h"
@@ -74,7 +75,9 @@ void DeviceScreen::init(IClientBase *client)
 
 void DeviceScreen::task_handler(void)
 {
+    BlackBox::ui(BlackBox::UI_LOOP);
     gui->task_handler();
+    BlackBox::ui(BlackBox::UI_LOOP);
 }
 
 void DeviceScreen::toggleDisplay(void)
@@ -95,10 +98,13 @@ bool DeviceScreen::prepareShutdown(uint32_t timeoutMs)
 #if defined(ARDUINO_ARCH_ESP32)
 int DeviceScreen::prepareSleep(void *)
 {
+    BlackBox::sleep(BlackBox::SLEEP_PREPARE);
     if (xSemaphore) {
         auto res = xSemaphoreTake(xSemaphore, pdMS_TO_TICKS(1000));
         if (res == pdTRUE) {
+            BlackBox::sleep(BlackBox::SLEEP_PARKED);
             gui->prepareSleep();
+            BlackBox::sleep(BlackBox::SLEEP_ASLEEP);
             return 0;
         }
     }
@@ -107,7 +113,9 @@ int DeviceScreen::prepareSleep(void *)
 
 int DeviceScreen::wakeUp(esp_sleep_wakeup_cause_t cause)
 {
+    BlackBox::sleep(BlackBox::SLEEP_WAKE);
     gui->wakeUp();
+    BlackBox::sleep(BlackBox::SLEEP_AWAKE);
     if (xSemaphore)
         return xSemaphoreGive(xSemaphore) == pdTRUE ? 0 : 1;
     else
@@ -121,8 +129,10 @@ int DeviceScreen::wakeUp(esp_sleep_wakeup_cause_t cause)
 void DeviceScreen::sleep(uint32_t sleepTime)
 {
 #if defined(ARCH_ESP32)
+    BlackBox::ui(BlackBox::UI_SYNC);
     if (xSemaphore && xSemaphoreTake(xSemaphore, portMAX_DELAY) == pdTRUE)
         xSemaphoreGive(xSemaphore);
+    BlackBox::ui(BlackBox::UI_LOOP);
     vTaskDelay((TickType_t)sleepTime); // yield, do not remove
 #endif
 }

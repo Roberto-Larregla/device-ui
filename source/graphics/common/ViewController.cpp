@@ -1024,7 +1024,7 @@ bool ViewController::packetReceived(const meshtastic_MeshPacket &p)
     } else if (p.hop_start > 0) {
         view->updateHopsAway(p.from, p.hop_start - p.hop_limit);
     }
-    view->updateLastHeard(p.from);
+    view->heardAt(p.from, p.rx_time);
 
     switch (p.decoded.portnum) {
     case meshtastic_PortNum_ALERT_APP:

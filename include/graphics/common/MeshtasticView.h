@@ -161,6 +161,9 @@ class MeshtasticView : public DeviceGUI
 
     // local update methods
     virtual void updateLastHeard(uint32_t nodeNum);
+    // heard in a packet received at rxTime (UTC; the radio replays stored packets when the interface
+    // connects, so this can be long ago)
+    virtual void heardAt(uint32_t nodeNum, uint32_t rxTime) { updateLastHeard(nodeNum); }
     virtual void updateTime(uint32_t time) {}
 
   protected:

@@ -1,0 +1,128 @@
+#include "util/BlackBox.h"
+
+#if defined(ARDUINO_ARCH_ESP32)
+#include "Arduino.h"
+#include "esp_attr.h"
+#define BB_KEEP RTC_NOINIT_ATTR
+#else
+#include <chrono>
+#define BB_KEEP
+static uint32_t millis(void)
+{
+    using namespace std::chrono;
+    return (uint32_t)duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();
+}
+#endif
+
+namespace
+{
+constexpr uint32_t MAGIC = 0x7F1E1D00;
+BB_KEEP volatile uint32_t keptMagic;
+BB_KEEP volatile uint32_t keptUi;     // step
+BB_KEEP volatile uint32_t keptSleep;  // step
+BB_KEEP volatile uint32_t keptSleeps; // light sleeps since power-on
+BB_KEEP volatile uint32_t keptWoke;   // seconds of uptime at the last wake-up
+BB_KEEP volatile uint32_t keptAt;     // seconds of uptime at the last step
+
+std::string previous;
+bool started = false;
+
+const char *uiWords(uint32_t s)
+{
+    switch (s) {
+    case BlackBox::UI_LOOP:
+        return "entre vueltas";
+    case BlackBox::UI_LVGL:
+        return "pantallas (LVGL)";
+    case BlackBox::UI_FLUSH:
+        return "dibujando";
+    case BlackBox::UI_SYNC:
+        return "esperando el sue\xC3\xB1o";
+    case BlackBox::UI_TFIELD:
+        return "T-Field";
+    case BlackBox::UI_INPUT:
+        return "leyendo la bola";
+    case BlackBox::UI_HOLD:
+        return "bola mantenida";
+    case BlackBox::UI_UNLOCK:
+        return "desbloqueando";
+    case BlackBox::UI_UNLOCK_DEL:
+        return "desbloqueando (pantalla)";
+    case BlackBox::UI_UNLOCK_GROUP:
+        return "desbloqueando (teclas)";
+    case BlackBox::UI_UNLOCK_END:
+        return "recién desbloqueada";
+    case BlackBox::UI_LOCK:
+        return "bloqueando";
+    default:
+        return "?";
+    }
+}
+
+const char *sleepWords(uint32_t s)
+{
+    switch (s) {
+    case BlackBox::SLEEP_PREPARE:
+        return "por dormir";
+    case BlackBox::SLEEP_PARKED:
+        return "durmiendo (preparando)";
+    case BlackBox::SLEEP_ASLEEP:
+        return "dormida";
+    case BlackBox::SLEEP_WAKE:
+        return "despertando";
+    case BlackBox::SLEEP_AWAKE:
+        return "despierta";
+    default:
+        return "sin dormir";
+    }
+}
+
+void start(void)
+{
+    if (started)
+        return;
+    started = true;
+    if (keptMagic == MAGIC) {
+        char buf[160];
+        uint32_t ago = keptAt >= keptWoke ? keptAt - keptWoke : 0;
+        snprintf(buf, sizeof(buf), "%s \xC2\xB7 %s \xC2\xB7 %lu sue\xC3\xB1os, %lus tras despertar [u%lu s%lu]",
+                 uiWords(keptUi), sleepWords(keptSleep), (unsigned long)keptSleeps, (unsigned long)ago,
+                 (unsigned long)keptUi, (unsigned long)keptSleep);
+        previous = buf;
+    }
+    keptMagic = MAGIC;
+    keptUi = 0;
+    keptSleep = 0;
+    keptSleeps = 0;
+    keptWoke = 0;
+    keptAt = 0;
+}
+} // namespace
+
+namespace BlackBox
+{
+void ui(uint8_t step)
+{
+    if (!started)
+        start();
+    keptUi = step;
+    keptAt = millis() / 1000;
+}
+
+void sleep(uint8_t step)
+{
+    if (!started)
+        start();
+    keptSleep = step;
+    if (step == SLEEP_ASLEEP)
+        keptSleeps = keptSleeps + 1;
+    if (step == SLEEP_AWAKE)
+        keptWoke = millis() / 1000;
+}
+
+std::string lastBoot(void)
+{
+    start();
+    return previous;
+}
+} // namespace BlackBox

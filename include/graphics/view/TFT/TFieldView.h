@@ -59,6 +59,7 @@ class TFieldView : public MeshtasticView
     void updatePosition(uint32_t nodeNum, int32_t lat, int32_t lon, int32_t alt, uint32_t sats, uint32_t precision) override;
     void updateMetrics(uint32_t nodeNum, const meshtastic_DeviceMetrics &metrics) override;
     void metricsReceivedAt(uint32_t nodeNum, uint32_t rxTime) override;
+    void heardAt(uint32_t nodeNum, uint32_t rxTime) override;
     void positionReceivedAt(uint32_t nodeNum, uint32_t rxTime) override;
     void updateSignalStrength(uint32_t nodeNum, int32_t rssi, float snr) override;
     void updateHopsAway(uint32_t nodeNum, uint8_t hopsAway) override;

@@ -11,6 +11,7 @@
 #include "misc/cache/lv_cache.h" // lv_image_cache_drop() is not exported by lvgl.h in 9.6
 #include "storage/IStorage.h"
 #include "storage/MapStorage.h"
+#include "util/BlackBox.h"
 #include "util/ILog.h"
 #include "util/PNGDecoder.h"
 
@@ -592,6 +593,8 @@ void TFieldView::connectHooks(void)
         uint32_t id = requests.addRequest(num, ResponseHandler::PositionRequest, (void *)(uintptr_t)num);
         controller->requestPosition(num, positionChannelFor(num), id);
     };
+    // where locking/unlocking is, kept across a watchdog restart
+    app->on_trace = [](uint8_t step) { BlackBox::ui(step); };
     // its battery: the node answers with its device telemetry (updateMetrics)
     app->on_request_battery = [this](uint32_t num) {
         uint32_t id = requests.addRequest(num, ResponseHandler::anyRequest);
@@ -1386,6 +1389,21 @@ void TFieldView::updateHopsAway(uint32_t nodeNum, uint8_t hopsAway)
     teamDirty = true;
 }
 
+// A replayed packet (the radio repeats what it kept when the interface connects) was heard at its
+// rx_time, not now: a node switched off must not look just heard.
+void TFieldView::heardAt(uint32_t nodeNum, uint32_t rxTime)
+{
+    uint32_t now = nowUtc();
+    if (rxTime < 1600000000 || !now || rxTime + 60 >= now) {
+        updateLastHeard(nodeNum); // live (or no clock to compare)
+        return;
+    }
+    Node &n = nodeDb[nodeNum];
+    if (rxTime > n.lastHeard)
+        n.lastHeard = rxTime;
+    teamDirty = true;
+}
+
 void TFieldView::updateLastHeard(uint32_t nodeNum)
 {
     uint32_t t = nowUtc();
@@ -1641,7 +1659,11 @@ void TFieldView::checkRestart(void)
         why = "falla del programa";
         break;
     case ESP_RST_INT_WDT:
+        why = "se trab\xC3\xB3 (watchdog de interrupciones)";
+        break;
     case ESP_RST_TASK_WDT:
+        why = "se trab\xC3\xB3 (watchdog de tareas)";
+        break;
     case ESP_RST_WDT:
         why = "se trab\xC3\xB3 (watchdog)";
         break;
@@ -1660,6 +1682,11 @@ void TFieldView::checkRestart(void)
     }
     if (why) {
         restartWhy = why;
+        // a crash or a watchdog: where the interface was (kept in RTC memory across the restart)
+        std::string box = BlackBox::lastBoot();
+        auto r = esp_reset_reason();
+        if (!box.empty() && (r == ESP_RST_PANIC || r == ESP_RST_INT_WDT || r == ESP_RST_TASK_WDT || r == ESP_RST_WDT))
+            restartWhy += " \xC2\xB7 en: " + box;
         restartCount++;
         restartEpoch = 0;
         restartNeedsTime = true; // dated once the clock is set (task_handler)
@@ -1992,6 +2019,7 @@ void TFieldView::bluetoothOff(void)
 void TFieldView::task_handler(void)
 {
     MeshtasticView::task_handler();
+    BlackBox::ui(BlackBox::UI_TFIELD);
     if (!uiStarted)
         return;
     if (calibrateRequested) {
@@ -2093,6 +2121,7 @@ void TFieldView::pushKey(uint32_t key, bool pressed)
 void TFieldView::readHardware(lv_indev_t *indev, lv_indev_data_t *data)
 {
     TFieldView *v = gui;
+    BlackBox::ui(BlackBox::UI_INPUT);
     auto it = v->hwRead.find(indev);
     lv_indev_data_t raw;
     std::memset(&raw, 0, sizeof(raw));
@@ -2109,6 +2138,7 @@ void TFieldView::readHardware(lv_indev_t *indev, lv_indev_data_t *data)
         }
         if (raw.state == LV_INDEV_STATE_PRESSED && raw.key == LV_KEY_ENTER) {
             if (!st.second) {
+                BlackBox::ui(BlackBox::UI_HOLD);
                 if (v->app)
                     v->app->trackball_hold(true); // held for a second: lock or unlock
                 v->pushKey(LV_KEY_ENTER, true), st = {LV_KEY_ENTER, true};
@@ -2139,6 +2169,7 @@ void TFieldView::readHardware(lv_indev_t *indev, lv_indev_data_t *data)
     }
     data->state = LV_INDEV_STATE_RELEASED;
     data->key = 0;
+    BlackBox::ui(BlackBox::UI_LVGL); // read from an LVGL timer
 }
 
 // The touch screen: while locked a touch does nothing (nor wakes the screen).

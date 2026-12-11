@@ -10,21 +10,8 @@
 #endif
 
 volatile EncoderInputDriver::EncoderActionType EncoderInputDriver::action = TB_ACTION_NONE;
-volatile uint16_t EncoderInputDriver::pulsesUp = 0, EncoderInputDriver::pulsesDown = 0, EncoderInputDriver::pulsesLeft = 0,
+volatile uint32_t EncoderInputDriver::pulsesUp = 0, EncoderInputDriver::pulsesDown = 0, EncoderInputDriver::pulsesLeft = 0,
                   EncoderInputDriver::pulsesRight = 0;
-
-#ifdef ARDUINO_ARCH_ESP32
-static portMUX_TYPE pulseMux = portMUX_INITIALIZER_UNLOCKED;
-#define PULSE_ISR_LOCK() portENTER_CRITICAL_ISR(&pulseMux)
-#define PULSE_ISR_UNLOCK() portEXIT_CRITICAL_ISR(&pulseMux)
-#define PULSE_LOCK() portENTER_CRITICAL(&pulseMux)
-#define PULSE_UNLOCK() portEXIT_CRITICAL(&pulseMux)
-#else
-#define PULSE_ISR_LOCK()
-#define PULSE_ISR_UNLOCK()
-#define PULSE_LOCK() noInterrupts()
-#define PULSE_UNLOCK() interrupts()
-#endif
 
 EncoderInputDriver::EncoderInputDriver(void) {}
 
@@ -100,10 +87,15 @@ void EncoderInputDriver::encoder_read(lv_indev_t *indev, lv_indev_data_t *data)
         pressed = pressed || !digitalRead(INPUTDRIVER_ENCODER_BTN);
 #endif
         action = TB_ACTION_NONE;
-        PULSE_LOCK();
-        uint16_t up = pulsesUp, down = pulsesDown, left = pulsesLeft, right = pulsesRight;
-        pulsesUp = pulsesDown = pulsesLeft = pulsesRight = 0;
-        PULSE_UNLOCK();
+        // pulses since the last read; the counters only grow (and wrap), so no lock is needed
+        static uint32_t seenUp = 0, seenDown = 0, seenLeft = 0, seenRight = 0;
+        uint32_t u = pulsesUp, d = pulsesDown, l = pulsesLeft, r = pulsesRight;
+        auto delta = [](uint32_t now, uint32_t &seen) {
+            uint32_t n = now - seen;
+            seen = now;
+            return (uint16_t)(n > 1000 ? 1000 : n);
+        };
+        uint16_t up = delta(u, seenUp), down = delta(d, seenDown), left = delta(l, seenLeft), right = delta(r, seenRight);
         TrackballSteps::Out out = steps.feed(up, down, left, right, millis(), pressed);
 
         if (pressed) {
@@ -132,34 +124,22 @@ void IRAM_ATTR EncoderInputDriver::intPressHandler()
 
 void IRAM_ATTR EncoderInputDriver::intDownHandler()
 {
-    PULSE_ISR_LOCK();
-    pulsesDown++;
-    PULSE_ISR_UNLOCK();
-    action = TB_ACTION_DOWN;
+    pulsesDown = pulsesDown + 1; // only this interrupt writes it
 }
 
 void IRAM_ATTR EncoderInputDriver::intUpHandler()
 {
-    PULSE_ISR_LOCK();
-    pulsesUp++;
-    PULSE_ISR_UNLOCK();
-    action = TB_ACTION_UP;
+    pulsesUp = pulsesUp + 1; // only this interrupt writes it
 }
 
 void IRAM_ATTR EncoderInputDriver::intLeftHandler()
 {
-    PULSE_ISR_LOCK();
-    pulsesLeft++;
-    PULSE_ISR_UNLOCK();
-    action = TB_ACTION_LEFT;
+    pulsesLeft = pulsesLeft + 1; // only this interrupt writes it
 }
 
 void IRAM_ATTR EncoderInputDriver::intRightHandler()
 {
-    PULSE_ISR_LOCK();
-    pulsesRight++;
-    PULSE_ISR_UNLOCK();
-    action = TB_ACTION_RIGHT;
+    pulsesRight = pulsesRight + 1; // only this interrupt writes it
 }
 
 #endif

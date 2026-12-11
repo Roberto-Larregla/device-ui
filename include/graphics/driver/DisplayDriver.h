@@ -2,6 +2,7 @@
 
 #include "graphics/DeviceGUI.h"
 #include "graphics/LVGL/LVGLGraphics.h"
+#include "util/BlackBox.h"
 #include <atomic>
 #include <cstdint>
 #include <functional>
@@ -33,7 +34,9 @@ class DisplayDriver
     {
         if (toggleRequested.exchange(false))
             displayToggleCb(this);
+        BlackBox::ui(BlackBox::UI_LVGL);
         lv_timer_periodic_handler();
+        BlackBox::ui(BlackBox::UI_LOOP);
     }
     virtual void forceWakeup(void) {}
     virtual bool isPowersaving() { return false; }
