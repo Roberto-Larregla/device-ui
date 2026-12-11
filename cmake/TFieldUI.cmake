@@ -7,7 +7,7 @@ else()
     FetchContent_Declare(
         TFieldUI
         GIT_REPOSITORY "https://github.com/Roberto-Larregla/t-field-ui"
-        GIT_TAG  d810826ae6c510a06c9c4edd01f5d804da789f14 # same as library.json
+        GIT_TAG  b5c798bc750248beef6213abe142bd72a2356cab # same as library.json
         SOURCE_SUBDIR none # only the sources; its own CMake project is the simulator
     )
     FetchContent_MakeAvailable(TFieldUI)
