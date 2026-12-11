@@ -1563,6 +1563,7 @@ void TFieldView::newMessage(uint32_t from, uint32_t to, uint8_t ch, const char *
     m.mine = from == ownNode;
     m.from = m.mine ? tr("T\xC3\xBA") : nodeName(from);
     m.from_color = m.mine ? 0 : nodeColor32(from);
+    m.from_num = m.mine ? 0 : from;
     m.text = msg;
     m.epoch = msgtime > 1600000000 ? msgtime : nowUtc();
     m.time = localHHMM(m.epoch);
@@ -1597,6 +1598,7 @@ void TFieldView::restoreMessage(const LogMessage &msg)
     m.mine = msg.from == ownNode;
     m.from = m.mine ? tr("T\xC3\xBA") : nodeName(msg.from);
     m.from_color = m.mine ? 0 : nodeColor32(msg.from);
+    m.from_num = m.mine ? 0 : msg.from;
     m.text.assign((const char *)msg.bytes, msg._size);
     m.epoch = msg.time > 1600000000 ? (uint32_t)msg.time : 0;
     m.time = m.epoch ? localHHMM(m.epoch) : "";
