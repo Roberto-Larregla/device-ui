@@ -123,6 +123,7 @@ class TFieldView : public MeshtasticView
     void applySound(bool force);
     void fixChannels(void);
     meshtastic_Channel teamChannel(int index, const std::string &name, const tfield::ChannelKey &key) const;
+    uint8_t positionChannelFor(uint32_t num) const;
     void commitQuietEdit(void);
     void saveQuietEdit(void);
 
@@ -201,6 +202,7 @@ class TFieldView : public MeshtasticView
     std::string lastName, lastTz;
     bool lastHadTime = false;
     uint32_t localPosTime = 0;
+    uint32_t lastPosFrom = 0, lastPosAt = 0; // the last position from another node (to tell an answer apart)
     bool havePos = false;
     double ownLat = 0, ownLon = 0;
     int32_t ownAlt = 0;

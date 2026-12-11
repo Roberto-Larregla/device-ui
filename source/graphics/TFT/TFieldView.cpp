@@ -586,9 +586,8 @@ void TFieldView::connectHooks(void)
     };
 
     app->on_request_position = [this](uint32_t num) {
-        auto it = nodeDb.find(num);
         uint32_t id = requests.addRequest(num, ResponseHandler::PositionRequest, (void *)(uintptr_t)num);
-        controller->requestPosition(num, it != nodeDb.end() ? it->second.channel : 0, id);
+        controller->requestPosition(num, positionChannelFor(num), id);
     };
 
     // Equipo › deslizar hacia abajo: la lista al día ya (hace cuánto, señal), sin usar la radio;
@@ -1260,6 +1259,8 @@ void TFieldView::updatePosition(uint32_t nodeNum, int32_t lat, int32_t lon, int3
     n.lon = lon * 1e-7;
     n.alt = alt;
     n.posTime = nowUtc();
+    if (nodeNum != ownNode)
+        lastPosFrom = nodeNum, lastPosAt = lv_tick_get();
     if (precision > 0 && precision < 32) // bits kept: a coarse position for privacy
         n.accuracy = (uint16_t)std::min(65535.0, 23300000.0 / std::pow(2.0, (double)precision));
     if (nodeNum == ownNode) {
@@ -1706,11 +1707,29 @@ void TFieldView::handleResponse(uint32_t from, uint32_t id, const meshtastic_Rou
     requests.removeRequest(id);
 }
 
+// The answer to "request position": the firmware answers with the position, or (no fix to share,
+// or none on that channel) with a "no response" that only says the node is there. The position, if
+// any, was just stored by updatePosition, right before this.
 void TFieldView::handlePositionResponse(uint32_t from, uint32_t request_id, int32_t, float, bool)
 {
+    bool withPosition = lastPosFrom == from && lv_tick_get() - lastPosAt < 3000;
     if (app)
-        app->position_received(from);
+        app->position_received(from, withPosition);
     requests.removeRequest(request_id);
+}
+
+// A node answers with its position only on a channel that carries positions. T-Field leaves it off
+// the main channel (so it is not public) and on in the team's: ask a teammate there. Position
+// requests never travel PKI-encrypted, so the channel decides.
+uint8_t TFieldView::positionChannelFor(uint32_t num) const
+{
+    if (app && teamChannelIndex >= 1 && teamChannelIndex < c_max_channels) {
+        const std::vector<uint32_t> &team = app->settings().team;
+        if (std::find(team.begin(), team.end(), num) != team.end())
+            return (uint8_t)teamChannelIndex;
+    }
+    auto it = nodeDb.find(num);
+    return it != nodeDb.end() ? it->second.channel : 0;
 }
 
 // ------------------------------------------------------- status and team lists

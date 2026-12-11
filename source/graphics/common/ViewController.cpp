@@ -1018,6 +1018,9 @@ bool ViewController::packetReceived(const meshtastic_MeshPacket &p)
         if (pb_decode_from_bytes(p.decoded.payload.bytes, p.decoded.payload.size, &meshtastic_Position_msg, &position)) {
             // if "to" is our node then this is a reply to a requestPosition request
             if (p.to == myNodeNum) {
+                // the answer to our request carries the position: keep it too
+                view->updatePosition(p.from, position.latitude_i, position.longitude_i, position.altitude, position.sats_in_view,
+                                     position.precision_bits);
                 view->handlePositionResponse(p.from, p.decoded.request_id, p.rx_rssi, p.rx_snr, p.hop_limit == p.hop_start);
             } else {
                 view->updatePosition(p.from, position.latitude_i, position.longitude_i, position.altitude, position.sats_in_view,
