@@ -75,6 +75,8 @@ class ViewController
                                  const char *textmsg);
     virtual void removeTextMessages(uint32_t from, uint32_t to, uint8_t ch);
     virtual bool requestPosition(uint32_t to, uint8_t ch, uint32_t requestId);
+    // asks a node for its battery and voltage (it answers with its device telemetry)
+    virtual bool requestDeviceMetrics(uint32_t to, uint8_t ch, uint32_t requestId);
     virtual void traceRoute(uint32_t to, uint8_t ch, uint8_t hopLimit, uint32_t requestId);
 
     // helpers

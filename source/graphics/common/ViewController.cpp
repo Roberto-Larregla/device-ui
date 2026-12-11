@@ -544,6 +544,24 @@ bool ViewController::requestPosition(uint32_t to, uint8_t ch, uint32_t requestId
                                    .want_ack = false}});
 }
 
+bool ViewController::requestDeviceMetrics(uint32_t to, uint8_t ch, uint32_t requestId)
+{
+    meshtastic_Telemetry telemetry{};
+    telemetry.which_variant = meshtastic_Telemetry_device_metrics_tag;
+    meshtastic_Data_payload_t payload;
+    payload.size = pb_encode_to_bytes(payload.bytes, DATA_PAYLOAD_LEN, &meshtastic_Telemetry_msg, &telemetry);
+
+    return client->send(
+        meshtastic_ToRadio{.which_payload_variant = meshtastic_ToRadio_packet_tag,
+                           .packet{.to = to,
+                                   .channel = ch,
+                                   .which_payload_variant = meshtastic_MeshPacket_decoded_tag,
+                                   .decoded{.portnum = meshtastic_PortNum_TELEMETRY_APP, .payload{payload}, .want_response = true},
+                                   .id = requestId,
+                                   .hop_limit = 0,
+                                   .want_ack = false}});
+}
+
 void ViewController::traceRoute(uint32_t to, uint8_t ch, uint8_t hopLimit, uint32_t requestId)
 {
     meshtastic_RouteDiscovery request{};

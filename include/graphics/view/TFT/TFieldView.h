@@ -102,6 +102,7 @@ class TFieldView : public MeshtasticView
         uint32_t posTime = 0;
         uint16_t accuracy = 0;
         int8_t battery = -1;
+        uint32_t batteryAt = 0; // lv_tick when it arrived (0: it came with the node list at power-on)
         float voltage = 0;
         float snr = 0;
         int16_t rssi = 0;

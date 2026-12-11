@@ -590,6 +590,11 @@ void TFieldView::connectHooks(void)
         uint32_t id = requests.addRequest(num, ResponseHandler::PositionRequest, (void *)(uintptr_t)num);
         controller->requestPosition(num, positionChannelFor(num), id);
     };
+    // its battery: the node answers with its device telemetry (updateMetrics)
+    app->on_request_battery = [this](uint32_t num) {
+        uint32_t id = requests.addRequest(num, ResponseHandler::anyRequest);
+        controller->requestDeviceMetrics(num, positionChannelFor(num), id);
+    };
 
     // Equipo › deslizar hacia abajo: la lista al día ya (hace cuánto, señal), sin usar la radio;
     // sale en la próxima vuelta del bucle (como mucho, un segundo)
@@ -1314,8 +1319,10 @@ void TFieldView::updatePosition(uint32_t nodeNum, int32_t lat, int32_t lon, int3
 void TFieldView::updateMetrics(uint32_t nodeNum, const meshtastic_DeviceMetrics &m)
 {
     Node &n = nodeDb[nodeNum];
-    if (m.has_battery_level)
+    if (m.has_battery_level) {
         n.battery = (int8_t)std::min<uint32_t>(101, m.battery_level);
+        n.batteryAt = configComplete ? (lv_tick_get() | 1) : 0; // the node list at power-on says not when
+    }
     if (m.has_voltage)
         n.voltage = m.voltage;
     if (nodeNum == ownNode && m.has_battery_level)
@@ -1878,6 +1885,7 @@ void TFieldView::publishTeam(void)
         t.hw = hwModelName(n.hwModel);
         t.has_pki = n.hasKey;
         t.battery = n.battery;
+        t.bat_age_s = n.batteryAt ? lv_tick_elaps(n.batteryAt) / 1000 : 0xffffffff;
         t.voltage = n.voltage;
         t.snr = n.snr;
         t.rssi = n.rssi;
