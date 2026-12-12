@@ -1575,6 +1575,7 @@ std::string TFieldView::localHHMM(uint32_t epoch) const
 
 void TFieldView::newMessage(uint32_t from, uint32_t to, uint8_t ch, const char *msg, uint32_t &msgtime, bool restore)
 {
+    BlackBox::ui(BlackBox::UI_MSG);
     if (!app || !msg)
         return;
     Message m;
@@ -1594,6 +1595,7 @@ void TFieldView::newMessage(uint32_t from, uint32_t to, uint8_t ch, const char *
     // text rings through the notification module, whatever the sound setting)
     if (!restore && !m.mine && app->incoming_text(from, chat, m.text))
         lv_display_trigger_activity(lv_display_get_default());
+    BlackBox::ui(BlackBox::UI_MSG_DONE);
 }
 
 void TFieldView::restoreMessage(const LogMessage &msg)
@@ -2121,13 +2123,14 @@ void TFieldView::pushKey(uint32_t key, bool pressed)
 void TFieldView::readHardware(lv_indev_t *indev, lv_indev_data_t *data)
 {
     TFieldView *v = gui;
-    BlackBox::ui(BlackBox::UI_INPUT);
+    BlackBox::ui(lv_indev_get_type(indev) == LV_INDEV_TYPE_ENCODER ? BlackBox::UI_INPUT : BlackBox::UI_KEYS);
     auto it = v->hwRead.find(indev);
     lv_indev_data_t raw;
     std::memset(&raw, 0, sizeof(raw));
     raw.state = LV_INDEV_STATE_RELEASED;
     if (it != v->hwRead.end())
         it->second(indev, &raw);
+    BlackBox::ui(BlackBox::UI_KEY_DONE);
     auto &st = v->hwState[indev]; // key held, pressed
     if (lv_indev_get_type(indev) == LV_INDEV_TYPE_ENCODER) {
         // trackball: up/down move between items, left/right change a value, click is Enter

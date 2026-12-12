@@ -1,4 +1,5 @@
 #include "util/AsyncMessageLog.h"
+#include "util/BlackBox.h"
 #include "Arduino.h"
 #include "util/ILog.h"
 #include <mutex>
@@ -206,7 +207,9 @@ void AsyncMessageLog::workerLoop()
             workerDelay(10);
             continue;
         }
+        BlackBox::log(BlackBox::LOG_WRITE);
         const bool written = item.clear ? clear() : writer(*item.entry);
+        BlackBox::log(BlackBox::LOG_IDLE);
         {
             std::lock_guard<Mutex> guard(mutex);
             busy = false;

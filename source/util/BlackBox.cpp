@@ -23,6 +23,8 @@ BB_KEEP volatile uint32_t keptSleep;  // step
 BB_KEEP volatile uint32_t keptSleeps; // light sleeps since power-on
 BB_KEEP volatile uint32_t keptWoke;   // seconds of uptime at the last wake-up
 BB_KEEP volatile uint32_t keptAt;     // seconds of uptime at the last step
+BB_KEEP volatile uint32_t keptLog;    // message log worker step
+BB_KEEP volatile uint32_t keptMsgAt;  // seconds of uptime when the last text message arrived
 
 std::string previous;
 bool started = false;
@@ -42,6 +44,14 @@ const char *uiWords(uint32_t s)
         return "T-Field";
     case BlackBox::UI_INPUT:
         return "leyendo la bola";
+    case BlackBox::UI_KEYS:
+        return "leyendo el teclado (I2C)";
+    case BlackBox::UI_KEY_DONE:
+        return "atendiendo una tecla";
+    case BlackBox::UI_MSG:
+        return "recibiendo un mensaje";
+    case BlackBox::UI_MSG_DONE:
+        return "mensaje recibido";
     case BlackBox::UI_HOLD:
         return "bola mantenida";
     case BlackBox::UI_UNLOCK:
@@ -83,11 +93,15 @@ void start(void)
         return;
     started = true;
     if (keptMagic == MAGIC) {
-        char buf[160];
+        char buf[220];
         uint32_t ago = keptAt >= keptWoke ? keptAt - keptWoke : 0;
-        snprintf(buf, sizeof(buf), "%s \xC2\xB7 %s \xC2\xB7 %lu sue\xC3\xB1os, %lus tras despertar [u%lu s%lu]",
-                 uiWords(keptUi), sleepWords(keptSleep), (unsigned long)keptSleeps, (unsigned long)ago,
-                 (unsigned long)keptUi, (unsigned long)keptSleep);
+        char msg[40] = "";
+        if (keptMsgAt && keptAt >= keptMsgAt)
+            snprintf(msg, sizeof(msg), " \xC2\xB7 mensaje hace %lus", (unsigned long)(keptAt - keptMsgAt));
+        snprintf(buf, sizeof(buf), "%s \xC2\xB7 %s \xC2\xB7 %lu sue\xC3\xB1os, %lus tras despertar%s%s [u%lu s%lu l%lu]",
+                 uiWords(keptUi), sleepWords(keptSleep), (unsigned long)keptSleeps, (unsigned long)ago, msg,
+                 keptLog == BlackBox::LOG_WRITE ? " \xC2\xB7 guardando un mensaje" : "", (unsigned long)keptUi,
+                 (unsigned long)keptSleep, (unsigned long)keptLog);
         previous = buf;
     }
     keptMagic = MAGIC;
@@ -96,6 +110,8 @@ void start(void)
     keptSleeps = 0;
     keptWoke = 0;
     keptAt = 0;
+    keptLog = 0;
+    keptMsgAt = 0;
 }
 } // namespace
 
@@ -107,6 +123,15 @@ void ui(uint8_t step)
         start();
     keptUi = step;
     keptAt = millis() / 1000;
+    if (step == UI_MSG)
+        keptMsgAt = keptAt;
+}
+
+void log(uint8_t step)
+{
+    if (!started)
+        start();
+    keptLog = step;
 }
 
 void sleep(uint8_t step)
