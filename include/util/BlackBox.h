@@ -37,6 +37,7 @@ enum Sleep : uint8_t {
     SLEEP_ASLEEP = 3,  // ready: the SoC sleeps
     SLEEP_WAKE = 4,    // woke up: resuming
     SLEEP_AWAKE = 5,   // resumed
+    SLEEP_MISSED = 6,  // the firmware slept without the interface parked (it stayed busy 1 s)
 };
 
 enum Log : uint8_t {

@@ -88,6 +88,8 @@ const char *sleepWords(uint32_t s)
         return "despertando";
     case BlackBox::SLEEP_AWAKE:
         return "despierta";
+    case BlackBox::SLEEP_MISSED:
+        return "durmi\xC3\xB3 sin esperar a la interfaz";
     default:
         return "sin dormir";
     }
