@@ -283,6 +283,7 @@ class SdTiles : public TileSource
     {
         if (archive)
             pm.reset(new PMTileService(storage));
+        readZoomRange();
     }
     ~SdTiles() override
     {
@@ -290,6 +291,9 @@ class SdTiles : public TileSource
             release(e.second);
     }
     const char *name() const override { return label.c_str(); }
+    // the zooms the map really has; T-Field magnifies or shrinks tiles a couple of levels beyond
+    uint8_t min_zoom() const override { return zmin; }
+    uint8_t max_zoom() const override { return zmax; }
 
     const lv_image_dsc_t *tile(uint8_t z, uint32_t x, uint32_t y) override
     {
@@ -350,6 +354,34 @@ class SdTiles : public TileSource
         lv_free(img);
     }
 
+    // .pmtiles: from its header; z/x/y folders: the numbered folders inside the map's folder
+    void readZoomRange(void)
+    {
+        int lo = 99, hi = -1;
+        if (archive) {
+            char dir[MapTileSettings::TILE_STYLE_SIZE];
+            MapTileSettings::styleToDir(style.c_str(), dir, sizeof(dir));
+            std::string file = std::string(MapTileSettings::getPrefix()) + "/" + dir + "/" + dir +
+                               MapTileSettings::PMTILES_EXTENSION;
+            auto f = storage.open(file.c_str(), OpenMode::Read);
+            uint8_t buf[pmtiles::HEADER_BYTES];
+            pmtiles::headerv3 h;
+            if (f && f->readAt(0, buf, sizeof(buf)) && pmtiles::deserialize_header(buf, sizeof(buf), h))
+                lo = h.min_zoom, hi = h.max_zoom;
+        } else {
+            std::string dir = style[0] == '/' ? style : std::string(MapTileSettings::getPrefix()) + "/" + style;
+            storage.list(dir.c_str(), [&](const char *name, bool isDir) {
+                char *end = nullptr;
+                long z = std::strtol(name, &end, 10);
+                if (isDir && name[0] && end && !*end && z >= 0 && z <= 22)
+                    lo = std::min(lo, (int)z), hi = std::max(hi, (int)z);
+            });
+        }
+        if (hi >= 0 && lo <= hi)
+            zmin = (uint8_t)lo, zmax = (uint8_t)hi;
+        ILOG_INFO("SD map %s: zoom %u..%u", label.c_str(), zmin, zmax);
+    }
+
     std::string path(uint8_t z, uint32_t x, uint32_t y) const
     {
         char buf[96];
@@ -406,6 +438,7 @@ class SdTiles : public TileSource
     std::vector<uint64_t> shown;
     std::set<uint64_t> missing;
     uint32_t missingGen = 0;
+    uint8_t zmin = 1, zmax = 18; // unknown: the whole range, as before
 };
 
 TFieldView *self = nullptr;
