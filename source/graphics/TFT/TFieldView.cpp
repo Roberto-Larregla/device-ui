@@ -1689,6 +1689,10 @@ void TFieldView::checkRestart(void)
         auto r = esp_reset_reason();
         if (!box.empty() && (r == ESP_RST_PANIC || r == ESP_RST_INT_WDT || r == ESP_RST_TASK_WDT || r == ESP_RST_WDT))
             restartWhy += " \xC2\xB7 en: " + box;
+        // and where the program was, from the core dump (addresses read against the build's .elf)
+        std::string dump = BlackBox::crashDump();
+        if (!dump.empty())
+            restartWhy += " \xC2\xB7 " + dump;
         restartCount++;
         restartEpoch = 0;
         restartNeedsTime = true; // dated once the clock is set (task_handler)

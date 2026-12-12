@@ -50,4 +50,8 @@ void log(uint8_t step); // the message log worker
 // after a crash or watchdog restart: what it was doing, e.g. "desbloqueando · tras dormir 12 veces";
 // empty when there is nothing kept
 std::string lastBoot(void);
+// after a crash or watchdog restart: the task that was running and where it was (program
+// addresses, read against the build's .elf), from the core dump ESP-IDF saves to flash; the dump
+// is erased once read. Empty when there is none.
+std::string crashDump(void);
 } // namespace BlackBox

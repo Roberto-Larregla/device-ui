@@ -3,6 +3,12 @@
 #if defined(ARDUINO_ARCH_ESP32)
 #include "Arduino.h"
 #include "esp_attr.h"
+#include "sdkconfig.h"
+#if defined(__XTENSA__) && defined(CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH) && defined(CONFIG_ESP_COREDUMP_DATA_FORMAT_ELF) && \
+    __has_include("esp_core_dump.h")
+#include "esp_core_dump.h"
+#define BB_CORE_DUMP 1
+#endif
 #define BB_KEEP RTC_NOINIT_ATTR
 #else
 #include <chrono>
@@ -149,5 +155,33 @@ std::string lastBoot(void)
 {
     start();
     return previous;
+}
+
+std::string crashDump(void)
+{
+#if defined(BB_CORE_DUMP)
+    if (esp_core_dump_image_check() != ESP_OK)
+        return "";
+    std::string out;
+    esp_core_dump_summary_t *sum = new esp_core_dump_summary_t;
+    if (esp_core_dump_get_summary(sum) == ESP_OK) {
+        char buf[200];
+        int n = snprintf(buf, sizeof(buf), "tarea %.16s, pc %08lx", sum->exc_task, (unsigned long)sum->exc_pc);
+        uint32_t depth = sum->exc_bt_info.depth;
+        for (uint32_t i = 0; i < depth && i < 10 && n > 0 && n < (int)sizeof(buf) - 10; i++) {
+            if (sum->exc_bt_info.bt[i] == sum->exc_pc && i == 0)
+                continue;
+            n += snprintf(buf + n, sizeof(buf) - n, " %08lx", (unsigned long)sum->exc_bt_info.bt[i]);
+        }
+        if (sum->exc_bt_info.corrupted && n > 0 && n < (int)sizeof(buf) - 4)
+            snprintf(buf + n, sizeof(buf) - n, " ~");
+        out = buf;
+    }
+    delete sum;
+    esp_core_dump_image_erase(); // the next crash leaves its own
+    return out;
+#else
+    return "";
+#endif
 }
 } // namespace BlackBox
